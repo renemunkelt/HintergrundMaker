@@ -34,6 +34,26 @@
       hasCleaned: false,
       busy: false,
       redrawPending: false
+    },
+    place: {
+      active: false,
+      layers: [],
+      selectedId: null,
+      history: [],
+      future: [],
+      pendingSnapshot: null,
+      drag: null,
+      editingId: null,
+      editOriginal: null,
+      busy: false,
+      redrawPending: false,
+      logos: [],
+      fonts: null,
+      fontFocus: -1,
+      lastLayout: null,
+      appliedSig: "[]",
+      hasOverlay: false,
+      mainBlobUrl: null
     }
   };
 
@@ -58,7 +78,9 @@
     $("themeToggleBtn").title = isDark ? t("theme.toLight") : t("theme.toDark");
     updateSliderFill($("darknessSlider"));
     updateSliderFill($("settingsDarknessSlider"));
-    updateSliderFill($("cleanSizeSlider"));
+    for (const id of ["cleanSizeSlider", "placeTextSize", "placeTextOpacity", "placeImageOpacity"]) {
+      updateSliderFill($(id));
+    }
     if (state.clean.active) redrawMask();
   }
 
@@ -75,7 +97,11 @@
       $("exportBtnText").textContent = t("dock.export");
     }
 
-    updateLibraryTabLabel(state.libraryItems.length);
+    updateMainStageLabel();
+    if (state.place.active) {
+      renderLogoGrid();
+      updatePlaceUi();
+    }
     if (state.activeTab === "library") {
       renderLibraryGrid();
     }
@@ -216,6 +242,7 @@
     if (state.clean.active) {
       closeCleanMode(true);
     }
+    resetPlacement();
     if (state.keyBlobUrl) {
       URL.revokeObjectURL(state.keyBlobUrl);
       state.keyBlobUrl = null;
@@ -311,6 +338,11 @@
     $("cleanViewCleaned").classList.toggle("active", c.view === "cleaned");
     $("cleanStateBadge").classList.toggle("hidden", !c.hasCleaned);
     $("cleanCloseBtn").disabled = c.busy;
+    $("cleanBackBtn").disabled = c.busy;
+    $("cleanHint").classList.toggle("faded", c.busy || c.strokes.length > 0 || c.view !== "cleaned");
+    const dot = Math.round(4 + ((c.sizePx - 4) / 156) * 18);
+    $("cleanSizeDot").style.width = `${dot}px`;
+    $("cleanSizeDot").style.height = `${dot}px`;
     $("cleanMaskCanvas").classList.toggle("hidden", c.view !== "cleaned");
     $("cleanWrap").classList.toggle("painting", painting);
     $("cleanBrushCursor").classList.toggle("eraser", c.tool === "eraser");
@@ -484,7 +516,7 @@
   }
 
   async function openCleanMode() {
-    if (!state.hasImage || state.clean.active) return;
+    if (!state.hasImage || state.clean.active || state.place.active) return;
     state.clean.active = true;
     state.clean.strokes = [];
     state.clean.drawing = null;
@@ -574,6 +606,7 @@
 
   function bindCleanEvents() {
     $("cleanModeBtn").addEventListener("click", openCleanMode);
+    $("cleanBackBtn").addEventListener("click", () => closeCleanMode());
     $("cleanCloseBtn").addEventListener("click", () => closeCleanMode());
     $("cleanToolBrush").addEventListener("click", () => { state.clean.tool = "brush"; updateCleanUi(); });
     $("cleanToolEraser").addEventListener("click", () => { state.clean.tool = "eraser"; updateCleanUi(); });
@@ -647,6 +680,1204 @@
     if (k === "e") { state.clean.tool = "eraser"; updateCleanUi(); return true; }
     if (e.key === "[") { setBrushSize(state.clean.sizePx - 4); return true; }
     if (e.key === "]") { setBrushSize(state.clean.sizePx + 4); return true; }
+    return false;
+  }
+
+  // ==================== PLATZIEREN (LOGOS, BILDER UND TEXT AUF MAIN) ====================
+  const TEXT_LINE_HEIGHT = 1.2;
+  const SNAP_PX = 7;
+  const SAFE_MARGIN = 0.05;
+  const HISTORY_LIMIT = 100;
+  const LAST_LAYOUT_KEY = "hgm.lastPlaceLayout";
+  const SWATCHES = [
+    "#ffffff", "#e7e5e4", "#a8a29e", "#57534e", "#1c1917", "#000000", "#ef4444",
+    "#f97316", "#facc15", "#22c55e", "#14b8a6", "#3b82f6", "#8b5cf6", "#ec4899"
+  ];
+  const PREFERRED_FONTS = ["Segoe UI", "Helvetica Neue", "Helvetica", "Arial", "Inter", "Roboto", "DejaVu Sans", "Liberation Sans"];
+  const logoCache = new Map();
+  const measureCtx = document.createElement("canvas").getContext("2d");
+
+  function readLastLayout() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(LAST_LAYOUT_KEY) || "null");
+      return Array.isArray(parsed) && parsed.length ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveLastLayout(layers) {
+    if (!layers.length) return;
+    state.place.lastLayout = JSON.parse(JSON.stringify(layers));
+    try { localStorage.setItem(LAST_LAYOUT_KEY, JSON.stringify(layers)); } catch {}
+  }
+
+  function translateCodedError(err) {
+    const msg = String(err && err.message ? err.message : err);
+    if (!/^(inpaint|logos|place)\.err\./.test(msg)) return msg;
+    const [key, ...rest] = msg.split("|");
+    return t(key, { detail: rest.join("|") });
+  }
+
+  const pImgW = () => state.imageMeta.width;
+  const pImgH = () => state.imageMeta.height;
+  const newLayerId = () => Math.random().toString(36).slice(2, 10);
+  const layerById = (id) => state.place.layers.find((l) => l.id === id) || null;
+  const selectedLayer = () => layerById(state.place.selectedId);
+  const layersSnapshot = () => JSON.stringify(state.place.layers);
+
+  function fontString(l, px) {
+    return `${l.italic ? "italic " : ""}${l.bold ? 700 : 400} ${px}px "${l.font}", sans-serif`;
+  }
+
+  function textMetrics(l) {
+    const px = Math.max(1, l.size * pImgH());
+    measureCtx.font = fontString(l, px);
+    const lines = String(l.text || "").split("\n");
+    let w = 0;
+    for (const line of lines) w = Math.max(w, measureCtx.measureText(line || " ").width);
+    return { px, lines, w: Math.max(w, px * 0.3), h: lines.length * px * TEXT_LINE_HEIGHT };
+  }
+
+  // Begrenzungsrahmen einer Ebene in Bildpixeln
+  function layerBox(l) {
+    const W = pImgW();
+    const H = pImgH();
+    if (l.type === "text") {
+      const m = textMetrics(l);
+      return { x: l.cx * W - m.w / 2, y: l.cy * H - m.h / 2, w: m.w, h: m.h };
+    }
+    const w = l.w * W;
+    const h = w * (l.aspect || 1);
+    return { x: l.cx * W - w / 2, y: l.cy * H - h / 2, w, h };
+  }
+
+  // Zeichnet eine Ebene; ctx ist auf Bildpixel skaliert, devScale = Gerätepixel pro Bildpixel
+  function drawLayer(ctx, l, devScale) {
+    const b = layerBox(l);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, l.opacity ?? 1));
+    if (l.type === "image") {
+      const asset = logoCache.get(l.assetId);
+      if (asset && asset.ready) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(asset.img, b.x, b.y, b.w, b.h);
+      }
+    } else {
+      const m = textMetrics(l);
+      ctx.font = fontString(l, m.px);
+      ctx.fillStyle = l.color;
+      ctx.textBaseline = "middle";
+      ctx.textAlign = l.align;
+      const x = l.align === "left" ? b.x : l.align === "right" ? b.x + b.w : b.x + b.w / 2;
+      if (l.shadow) {
+        ctx.shadowColor = "rgba(0, 0, 0, 0.45)";
+        ctx.shadowBlur = m.px * 0.12 * devScale;
+        ctx.shadowOffsetY = m.px * 0.04 * devScale;
+      }
+      m.lines.forEach((line, i) => ctx.fillText(line, x, b.y + (i + 0.5) * m.px * TEXT_LINE_HEIGHT));
+    }
+    ctx.restore();
+  }
+
+  function drawLayers(ctx, layers, devScale, skipId = null) {
+    for (const l of layers) {
+      if (l.id !== skipId) drawLayer(ctx, l, devScale);
+    }
+  }
+
+  // ---------- Logo-Bibliothek ----------
+  async function normalizeSvgBlob(blob) {
+    try {
+      const doc = new DOMParser().parseFromString(await blob.text(), "image/svg+xml");
+      const svg = doc.documentElement;
+      if (!svg || svg.nodeName.toLowerCase() !== "svg") return blob;
+      const hasSize = ["width", "height"].every((a) => {
+        const v = svg.getAttribute(a);
+        return v && !v.trim().endsWith("%");
+      });
+      if (!hasSize) {
+        const vb = (svg.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
+        let w = 512;
+        let h = 512;
+        if (vb.length === 4 && vb[2] > 0 && vb[3] > 0) {
+          w = vb[2];
+          h = vb[3];
+        }
+        const k = 1024 / Math.max(w, h);
+        svg.setAttribute("width", String(Math.round(w * k)));
+        svg.setAttribute("height", String(Math.round(h * k)));
+      }
+      return new Blob([new XMLSerializer().serializeToString(doc)], { type: "image/svg+xml" });
+    } catch {
+      return blob;
+    }
+  }
+
+  function ensureLogo(id) {
+    const cached = logoCache.get(id);
+    if (cached) return cached.promise;
+    const entry = { ready: false };
+    entry.promise = (async () => {
+      const bytes = await invoke("logos_get_bytes", { id });
+      const info = state.place.logos.find((a) => a.id === id);
+      const mime = info?.mime || (/\.svg$/i.test(id) ? "image/svg+xml" : "image/png");
+      let blob = new Blob([bytes], { type: mime });
+      if (mime === "image/svg+xml") blob = await normalizeSvgBlob(blob);
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      Object.assign(entry, { url, img, w: img.naturalWidth || 512, h: img.naturalHeight || 512, ready: true });
+      return entry;
+    })().catch(() => {
+      logoCache.delete(id);
+      return null;
+    });
+    logoCache.set(id, entry);
+    return entry.promise;
+  }
+
+  async function refreshLogos() {
+    try {
+      state.place.logos = await invoke("logos_list");
+    } catch (err) {
+      state.place.logos = [];
+      showToast(translateCodedError(err), null, true);
+    }
+    renderLogoGrid();
+    updatePlaceUi();
+  }
+
+  const PLUS_SVG = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>';
+  const X_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>';
+
+  function renderLogoGrid() {
+    const list = state.place.logos;
+    const isEmpty = list.length === 0;
+    $("logosEmpty").classList.toggle("hidden", !isEmpty);
+    $("logosScroll").classList.toggle("hidden", isEmpty);
+    $("logosFooter").classList.toggle("hidden", isEmpty);
+    const grid = $("logosGrid");
+    grid.innerHTML = "";
+    if (isEmpty) return;
+
+    const add = document.createElement("div");
+    add.className = "logo-tile add-tile";
+    add.title = t("logos.importTitle");
+    add.innerHTML = `<div class="logo-thumb">${PLUS_SVG}</div><span class="logo-name">${escapeHtml(t("logos.add"))}</span>`;
+    add.addEventListener("click", pickAndImportLogos);
+    grid.appendChild(add);
+
+    for (const asset of list) {
+      const tile = document.createElement("div");
+      tile.className = "logo-tile";
+      tile.title = asset.name;
+      tile.innerHTML = `
+        <div class="logo-thumb"><img alt="" draggable="false" /></div>
+        <span class="logo-name">${escapeHtml(asset.name)}</span>
+        <button class="logo-del" type="button" title="${escapeHtml(t("logos.deleteTip"))}">${X_SVG}</button>`;
+      const img = tile.querySelector("img");
+      ensureLogo(asset.id).then((e) => { if (e) img.src = e.url; });
+      tile.addEventListener("pointerdown", (e) => beginTileDrag(e, asset));
+      tile.querySelector(".logo-del").addEventListener("click", (e) => {
+        e.stopPropagation();
+        deleteLogo(asset);
+      });
+      grid.appendChild(tile);
+    }
+  }
+
+  function showImportReport(report) {
+    if (!report) return;
+    const added = report.added.length;
+    if (added === 0 && report.duplicates === 0) {
+      showToast(t("logos.importNothing"), null, true);
+      return;
+    }
+    if (added === 0) {
+      showToast(t("logos.importAllDup"));
+      return;
+    }
+    const parts = [t("logos.importedToast", { count: added })];
+    if (report.duplicates) parts.push(t("logos.importedDup", { count: report.duplicates }));
+    if (report.skipped) parts.push(t("logos.importedSkipped", { count: report.skipped }));
+    showToast(parts.join(" · "));
+  }
+
+  async function pickAndImportLogos() {
+    try {
+      const report = await invoke("logos_pick_and_import");
+      if (!report) return;
+      await refreshLogos();
+      showImportReport(report);
+    } catch (err) {
+      showToast(translateCodedError(err), null, true);
+    }
+  }
+
+  async function importLogoPaths(paths, position) {
+    try {
+      const report = await invoke("logos_import_paths", { paths });
+      await refreshLogos();
+      showImportReport(report);
+      // Einzelnes Bild direkt über dem Bild losgelassen: sofort dort platzieren
+      const ids = [...report.added, ...report.existing];
+      if (ids.length === 1 && paths.length === 1 && position && !/\.zip$/i.test(paths[0])) {
+        const dpr = window.devicePixelRatio || 1;
+        const x = position.x / dpr;
+        const y = position.y / dpr;
+        const r = $("placeWrap").getBoundingClientRect();
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+          await addLogoLayer(ids[0], { x: ((x - r.left) * pImgW()) / r.width, y: ((y - r.top) * pImgH()) / r.height });
+        }
+      }
+    } catch (err) {
+      showToast(translateCodedError(err), null, true);
+    }
+  }
+
+  async function exportLogos() {
+    try {
+      const path = await invoke("logos_export_zip");
+      if (path) showToast(t("logos.exportedToast", { count: state.place.logos.length }), path);
+    } catch (err) {
+      showToast(translateCodedError(err), null, true);
+    }
+  }
+
+  async function deleteLogo(asset) {
+    const ok = await openConfirmDialog({
+      title: t("logos.deleteTitle"),
+      message: t("logos.deleteMsg", { name: asset.name }),
+      confirmLabel: t("logos.deleteOk"),
+      isDestructive: true
+    });
+    if (!ok) return;
+    try {
+      await invoke("logos_delete", { id: asset.id });
+      if (state.place.layers.some((l) => l.assetId === asset.id)) {
+        if (state.place.selectedId && selectedLayer()?.assetId === asset.id) selectLayer(null);
+        mutateLayers(() => { state.place.layers = state.place.layers.filter((l) => l.assetId !== asset.id); });
+      }
+      await refreshLogos();
+    } catch (err) {
+      showToast(translateCodedError(err), null, true);
+    }
+  }
+
+  function beginTileDrag(e, asset) {
+    if (e.button !== 0 || e.target.closest(".logo-del") || state.place.busy) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let ghost = null;
+    const frame = $("placeFrame");
+    const overStage = (ev) => {
+      const r = frame.getBoundingClientRect();
+      return ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+    };
+    const onMove = (ev) => {
+      if (!ghost && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return;
+      if (!ghost) {
+        ghost = document.createElement("div");
+        ghost.className = "drag-ghost";
+        const src = logoCache.get(asset.id);
+        if (src && src.url) ghost.innerHTML = `<img alt="" src="${src.url}" />`;
+        document.body.appendChild(ghost);
+      }
+      ghost.style.left = `${ev.clientX}px`;
+      ghost.style.top = `${ev.clientY}px`;
+      frame.classList.toggle("drop-target", overStage(ev));
+    };
+    const onUp = (ev) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      frame.classList.remove("drop-target");
+      if (!ghost) {
+        if (ev.type === "pointerup") addLogoLayer(asset.id);
+        return;
+      }
+      ghost.remove();
+      if (ev.type !== "pointerup" || !overStage(ev)) return;
+      const r = $("placeWrap").getBoundingClientRect();
+      const px = Math.max(0, Math.min(r.width, ev.clientX - r.left));
+      const py = Math.max(0, Math.min(r.height, ev.clientY - r.top));
+      addLogoLayer(asset.id, { x: (px * pImgW()) / r.width, y: (py * pImgH()) / r.height });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }
+
+  // ---------- Ebenen & Verlauf ----------
+  function pushHistory(snapshot) {
+    const p = state.place;
+    if (snapshot === layersSnapshot()) return;
+    p.history.push(snapshot);
+    if (p.history.length > HISTORY_LIMIT) p.history.shift();
+    p.future = [];
+  }
+
+  // Führt eine Änderung aus und legt einen Rückgängig-Schritt an
+  function mutateLayers(fn) {
+    const snap = layersSnapshot();
+    fn();
+    pushHistory(snap);
+    schedulePlaceRender();
+    updatePlaceUi();
+  }
+
+  // Für Schieberegler: Schritt beim ersten "input" merken, beim "change" ablegen
+  function beginContinuousChange() {
+    if (state.place.pendingSnapshot === null) state.place.pendingSnapshot = layersSnapshot();
+  }
+
+  function endContinuousChange() {
+    if (state.place.pendingSnapshot !== null) {
+      pushHistory(state.place.pendingSnapshot);
+      state.place.pendingSnapshot = null;
+      updatePlaceUi();
+    }
+  }
+
+  function restoreLayers(json) {
+    const p = state.place;
+    p.layers = JSON.parse(json);
+    if (!layerById(p.selectedId)) p.selectedId = null;
+    p.layers.filter((l) => l.type === "image").forEach((l) => ensureLogo(l.assetId).then(schedulePlaceRender));
+    schedulePlaceRender();
+    updatePlaceUi();
+  }
+
+  function undoPlace() {
+    const p = state.place;
+    commitTextEdit();
+    if (!p.history.length) return;
+    p.future.push(layersSnapshot());
+    restoreLayers(p.history.pop());
+  }
+
+  function redoPlace() {
+    const p = state.place;
+    commitTextEdit();
+    if (!p.future.length) return;
+    p.history.push(layersSnapshot());
+    restoreLayers(p.future.pop());
+  }
+
+  function selectLayer(id) {
+    if (state.place.selectedId === id) return;
+    state.place.selectedId = id;
+    closePopovers();
+    updateSelectionBox();
+    updatePlaceUi();
+  }
+
+  function clampCenter(l) {
+    l.cx = Math.max(0, Math.min(1, l.cx));
+    l.cy = Math.max(0, Math.min(1, l.cy));
+  }
+
+  async function addLogoLayer(assetId, pos = null) {
+    if (!state.place.active) return;
+    const asset = await ensureLogo(assetId);
+    if (!asset) {
+      showToast(t("logos.err.notFound"), null, true);
+      return;
+    }
+    const W = pImgW();
+    const H = pImgH();
+    const aspect = asset.h / asset.w;
+    let w = 0.24;
+    if (w * W * aspect > 0.34 * H) w = (0.34 * H) / aspect / W;
+    const isSvg = /\.svg$/i.test(assetId);
+    if (!isSvg && asset.w < w * W) w = Math.max(asset.w / W, 0.06);
+    const l = {
+      id: newLayerId(),
+      type: "image",
+      assetId,
+      aspect,
+      w,
+      cx: pos ? pos.x / W : 0.5,
+      cy: pos ? pos.y / H : 0.5,
+      opacity: 1
+    };
+    clampCenter(l);
+    mutateLayers(() => state.place.layers.push(l));
+    selectLayer(l.id);
+  }
+
+  function defaultFont() {
+    const fonts = state.place.fonts || [];
+    const last = [...state.place.layers].reverse().find((l) => l.type === "text");
+    if (last) return last.font;
+    for (const f of PREFERRED_FONTS) if (fonts.includes(f)) return f;
+    return fonts[0] || "Arial";
+  }
+
+  function addTextLayer() {
+    if (!state.place.active || state.place.busy) return;
+    commitTextEdit();
+    const l = {
+      id: newLayerId(),
+      type: "text",
+      text: t("place.defaultText"),
+      font: defaultFont(),
+      size: 0.08,
+      color: "#ffffff",
+      bold: true,
+      italic: false,
+      align: "center",
+      shadow: true,
+      opacity: 1,
+      cx: 0.5,
+      cy: 0.5
+    };
+    mutateLayers(() => state.place.layers.push(l));
+    selectLayer(l.id);
+    startTextEdit(l.id, true);
+  }
+
+  function duplicateSelected() {
+    const l = selectedLayer();
+    if (!l) return;
+    const copy = { ...JSON.parse(JSON.stringify(l)), id: newLayerId(), cx: l.cx + 0.025, cy: l.cy + 0.03 };
+    clampCenter(copy);
+    mutateLayers(() => state.place.layers.push(copy));
+    selectLayer(copy.id);
+  }
+
+  function deleteSelected() {
+    const id = state.place.selectedId;
+    if (!id) return;
+    mutateLayers(() => { state.place.layers = state.place.layers.filter((l) => l.id !== id); });
+    selectLayer(null);
+  }
+
+  function moveSelected(delta) {
+    const layers = state.place.layers;
+    const i = layers.findIndex((l) => l.id === state.place.selectedId);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= layers.length) return;
+    mutateLayers(() => { [layers[i], layers[j]] = [layers[j], layers[i]]; });
+  }
+
+  async function applyLastLayout() {
+    const last = state.place.lastLayout;
+    if (!last || state.place.layers.length) return;
+    const ids = new Set(state.place.logos.map((a) => a.id));
+    const layers = last
+      .filter((l) => l.type === "text" || ids.has(l.assetId))
+      .map((l) => ({ ...l, id: newLayerId() }));
+    await Promise.all(layers.filter((l) => l.type === "image").map((l) => ensureLogo(l.assetId)));
+    mutateLayers(() => { state.place.layers = layers; });
+  }
+
+  function clearAllLayers() {
+    if (!state.place.layers.length) return;
+    commitTextEdit();
+    mutateLayers(() => { state.place.layers = []; });
+    selectLayer(null);
+  }
+
+  // ---------- Bühne ----------
+  function placeDisplayScale() {
+    return $("placeWrap").clientWidth / pImgW();
+  }
+
+  function fitPlaceStage() {
+    if (!state.place.active || !state.imageMeta) return;
+    const wrap = $("placeWrap");
+    const frame = $("placeFrame");
+    const cs = getComputedStyle(frame);
+    const cw = frame.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const ch = frame.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    if (cw <= 0 || ch <= 0) return;
+    const scale = Math.min(cw / pImgW(), ch / pImgH());
+    const w = Math.max(1, Math.floor(pImgW() * scale));
+    const h = Math.max(1, Math.floor(pImgH() * scale));
+    wrap.style.width = `${w}px`;
+    wrap.style.height = `${h}px`;
+    const dpr = window.devicePixelRatio || 1;
+    const canvas = $("placeCanvas");
+    canvas.width = Math.max(1, Math.round(w * dpr));
+    canvas.height = Math.max(1, Math.round(h * dpr));
+    renderPlaceStage();
+  }
+
+  function renderPlaceStage() {
+    if (!state.place.active || !state.imageMeta) return;
+    const canvas = $("placeCanvas");
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const s = canvas.width / pImgW();
+    ctx.setTransform(s, 0, 0, s, 0, 0);
+    drawLayers(ctx, state.place.layers, s, state.place.editingId);
+    updateSelectionBox();
+    if (state.place.editingId) styleTextEditor(layerById(state.place.editingId));
+  }
+
+  function schedulePlaceRender() {
+    if (state.place.redrawPending) return;
+    state.place.redrawPending = true;
+    requestAnimationFrame(() => {
+      state.place.redrawPending = false;
+      renderPlaceStage();
+    });
+  }
+
+  function updateSelectionBox() {
+    const sel = $("placeSelection");
+    const l = selectedLayer();
+    if (!l || !state.place.active) {
+      sel.classList.add("hidden");
+      return;
+    }
+    const b = layerBox(l);
+    const k = placeDisplayScale();
+    const pad = 3;
+    sel.style.left = `${b.x * k - pad}px`;
+    sel.style.top = `${b.y * k - pad}px`;
+    sel.style.width = `${b.w * k + pad * 2}px`;
+    sel.style.height = `${b.h * k + pad * 2}px`;
+    sel.classList.toggle("editing", state.place.editingId === l.id);
+    sel.classList.remove("hidden");
+  }
+
+  function placePointer(e) {
+    const r = $("placeWrap").getBoundingClientRect();
+    const k = pImgW() / r.width;
+    return { x: (e.clientX - r.left) * k, y: (e.clientY - r.top) * k, k };
+  }
+
+  function hitTestLayer(p) {
+    const layers = state.place.layers;
+    const tol = 4 * p.k;
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const b = layerBox(layers[i]);
+      if (p.x >= b.x - tol && p.x <= b.x + b.w + tol && p.y >= b.y - tol && p.y <= b.y + b.h + tol) return layers[i];
+    }
+    return null;
+  }
+
+  function hideGuides() {
+    $("placeGuideV").classList.add("hidden");
+    $("placeGuideH").classList.add("hidden");
+  }
+
+  // Rastet an Bildmitte, Rändern und 5-%-Sicherheitsabstand ein
+  function snapLayer(l, k) {
+    const W = pImgW();
+    const H = pImgH();
+    const thr = SNAP_PX * k;
+    const b = layerBox(l);
+    const best = (positions, guides) => {
+      let r = null;
+      for (const pos of positions) {
+        for (const g of guides) {
+          const d = g - pos;
+          if (Math.abs(d) <= thr && (!r || Math.abs(d) < Math.abs(r.d))) r = { d, g };
+        }
+      }
+      return r;
+    };
+    const sx = best([b.x, b.x + b.w / 2, b.x + b.w], [0, W * SAFE_MARGIN, W / 2, W * (1 - SAFE_MARGIN), W]);
+    const sy = best([b.y, b.y + b.h / 2, b.y + b.h], [0, H * SAFE_MARGIN, H / 2, H * (1 - SAFE_MARGIN), H]);
+    const disp = placeDisplayScale();
+    if (sx) {
+      l.cx += sx.d / W;
+      $("placeGuideV").style.left = `${Math.round(sx.g * disp)}px`;
+    }
+    if (sy) {
+      l.cy += sy.d / H;
+      $("placeGuideH").style.top = `${Math.round(sy.g * disp)}px`;
+    }
+    $("placeGuideV").classList.toggle("hidden", !sx);
+    $("placeGuideH").classList.toggle("hidden", !sy);
+  }
+
+  function bindPlaceStage() {
+    const wrap = $("placeWrap");
+    wrap.addEventListener("pointerdown", (e) => {
+      const p = state.place;
+      if (e.button !== 0 || p.busy || !state.imageMeta) return;
+      if (e.target === $("placeTextEditor")) return;
+      commitTextEdit();
+      closePopovers();
+      const pt = placePointer(e);
+      const handle = e.target.closest(".place-handle");
+      const sel = selectedLayer();
+      if (handle && sel) {
+        const b = layerBox(sel);
+        const corner = handle.dataset.corner;
+        const ax = corner.includes("w") ? b.x + b.w : b.x;
+        const ay = corner.includes("n") ? b.y + b.h : b.y;
+        const vx = (corner.includes("w") ? b.x : b.x + b.w) - ax;
+        const vy = (corner.includes("n") ? b.y : b.y + b.h) - ay;
+        p.drag = { mode: "resize", id: sel.id, ax, ay, vx, vy, w0: sel.w, size0: sel.size, minSide: Math.min(b.w, b.h), snapshot: layersSnapshot(), moved: false };
+      } else {
+        const hit = hitTestLayer(pt);
+        selectLayer(hit ? hit.id : null);
+        if (!hit) return;
+        p.drag = { mode: "move", id: hit.id, sx: pt.x, sy: pt.y, cx0: hit.cx, cy0: hit.cy, snapshot: layersSnapshot(), moved: false };
+      }
+      e.preventDefault();
+      wrap.setPointerCapture(e.pointerId);
+      wrap.classList.add("dragging");
+    });
+
+    wrap.addEventListener("pointermove", (e) => {
+      const p = state.place;
+      if (!state.imageMeta) return;
+      const pt = placePointer(e);
+      if (!p.drag) {
+        wrap.classList.toggle("over-layer", Boolean(hitTestLayer(pt)));
+        return;
+      }
+      const l = layerById(p.drag.id);
+      if (!l) return;
+      const d = p.drag;
+      if (d.mode === "move") {
+        const dx = pt.x - d.sx;
+        const dy = pt.y - d.sy;
+        if (!d.moved && Math.hypot(dx, dy) < 3 * pt.k) return;
+        d.moved = true;
+        l.cx = d.cx0 + dx / pImgW();
+        l.cy = d.cy0 + dy / pImgH();
+        if (e.altKey) hideGuides();
+        else snapLayer(l, pt.k);
+        clampCenter(l);
+      } else {
+        const len2 = d.vx * d.vx + d.vy * d.vy;
+        if (len2 <= 0) return;
+        let s = ((pt.x - d.ax) * d.vx + (pt.y - d.ay) * d.vy) / len2;
+        s = Math.max((14 * pt.k) / Math.max(1, d.minSide), Math.min(30, s));
+        d.moved = true;
+        if (l.type === "image") l.w = d.w0 * s;
+        else l.size = d.size0 * s;
+        l.cx = (d.ax + (d.vx * s) / 2) / pImgW();
+        l.cy = (d.ay + (d.vy * s) / 2) / pImgH();
+      }
+      schedulePlaceRender();
+    });
+
+    const endDrag = () => {
+      const p = state.place;
+      wrap.classList.remove("dragging");
+      hideGuides();
+      if (!p.drag) return;
+      const d = p.drag;
+      p.drag = null;
+      if (d.moved) pushHistory(d.snapshot);
+      schedulePlaceRender();
+      updatePlaceUi();
+    };
+    wrap.addEventListener("pointerup", endDrag);
+    wrap.addEventListener("pointercancel", endDrag);
+
+    wrap.addEventListener("dblclick", (e) => {
+      if (!state.imageMeta || state.place.busy) return;
+      const hit = hitTestLayer(placePointer(e));
+      if (hit && hit.type === "text") startTextEdit(hit.id);
+    });
+
+    // Text direkt im Bild bearbeiten
+    const ta = $("placeTextEditor");
+    ta.addEventListener("input", () => {
+      const l = layerById(state.place.editingId);
+      if (!l) return;
+      l.text = ta.value;
+      styleTextEditor(l);
+      updateSelectionBox();
+    });
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" || (e.key === "Enter" && (e.ctrlKey || e.metaKey))) {
+        e.preventDefault();
+        e.stopPropagation();
+        commitTextEdit();
+      }
+    });
+    ta.addEventListener("blur", () => commitTextEdit());
+  }
+
+  function styleTextEditor(l) {
+    const ta = $("placeTextEditor");
+    if (!l) return;
+    const k = placeDisplayScale();
+    const m = textMetrics(l);
+    const b = layerBox(l);
+    ta.style.font = fontString(l, m.px * k);
+    ta.style.lineHeight = `${m.px * k * TEXT_LINE_HEIGHT}px`;
+    ta.style.color = l.color;
+    ta.style.textAlign = l.align;
+    ta.style.opacity = String(l.opacity ?? 1);
+    ta.style.textShadow = l.shadow ? `0 ${m.px * 0.04 * k}px ${m.px * 0.12 * k}px rgba(0, 0, 0, 0.45)` : "none";
+    ta.style.left = `${b.x * k - 2}px`;
+    ta.style.top = `${b.y * k}px`;
+    ta.style.width = `${b.w * k + 4}px`;
+    ta.style.height = `${b.h * k}px`;
+  }
+
+  function startTextEdit(id, selectAll = true) {
+    const l = layerById(id);
+    if (!l || l.type !== "text") return;
+    const p = state.place;
+    p.editingId = id;
+    p.editOriginal = layersSnapshot();
+    selectLayer(id);
+    const ta = $("placeTextEditor");
+    ta.value = l.text;
+    styleTextEditor(l);
+    ta.classList.remove("hidden");
+    renderPlaceStage();
+    requestAnimationFrame(() => {
+      ta.focus();
+      if (selectAll) ta.select();
+    });
+  }
+
+  function commitTextEdit() {
+    const p = state.place;
+    const id = p.editingId;
+    if (!id) return;
+    p.editingId = null;
+    const ta = $("placeTextEditor");
+    ta.classList.add("hidden");
+    if (document.activeElement === ta) ta.blur();
+    const l = layerById(id);
+    if (l && !l.text.trim()) {
+      p.layers = p.layers.filter((x) => x.id !== id);
+      if (p.selectedId === id) p.selectedId = null;
+    }
+    pushHistory(p.editOriginal);
+    p.editOriginal = null;
+    schedulePlaceRender();
+    updatePlaceUi();
+  }
+
+  // ---------- Dock: Schrift, Farbe, Stil ----------
+  function closePopovers() {
+    $("placeFontPopover").classList.add("hidden");
+    $("placeColorPopover").classList.add("hidden");
+    $("placeFontBtn").classList.remove("open");
+    $("placeColorBtn").classList.remove("open");
+  }
+
+  function renderFontList() {
+    const list = $("placeFontList");
+    const q = $("placeFontSearch").value.trim().toLowerCase();
+    const current = selectedLayer()?.font;
+    const fonts = (state.place.fonts || []).filter((f) => !q || f.toLowerCase().includes(q)).slice(0, 400);
+    list.innerHTML = "";
+    if (!fonts.length) {
+      list.innerHTML = `<div class="font-empty">${escapeHtml(t("place.fontNone"))}</div>`;
+      return;
+    }
+    fonts.forEach((name, i) => {
+      const item = document.createElement("div");
+      item.className = "font-item";
+      item.classList.toggle("active", name === current);
+      item.classList.toggle("focused", i === state.place.fontFocus);
+      item.style.fontFamily = `"${name}", sans-serif`;
+      item.textContent = name;
+      item.title = name;
+      item.addEventListener("click", () => pickFont(name));
+      list.appendChild(item);
+    });
+  }
+
+  function pickFont(name) {
+    const l = selectedLayer();
+    if (l && l.type === "text" && l.font !== name) mutateLayers(() => { l.font = name; });
+    closePopovers();
+  }
+
+  function openFontPopover() {
+    const open = $("placeFontPopover").classList.contains("hidden");
+    closePopovers();
+    if (!open) return;
+    state.place.fontFocus = -1;
+    $("placeFontSearch").value = "";
+    renderFontList();
+    $("placeFontPopover").classList.remove("hidden");
+    $("placeFontBtn").classList.add("open");
+    const active = $("placeFontList").querySelector(".font-item.active");
+    if (active) active.scrollIntoView({ block: "center" });
+    requestAnimationFrame(() => $("placeFontSearch").focus());
+  }
+
+  function openColorPopover() {
+    const open = $("placeColorPopover").classList.contains("hidden");
+    closePopovers();
+    if (!open) return;
+    $("placeColorPopover").classList.remove("hidden");
+    $("placeColorBtn").classList.add("open");
+  }
+
+  function setTextColor(color, continuous = false) {
+    const l = selectedLayer();
+    if (!l || l.type !== "text") return;
+    if (continuous) {
+      beginContinuousChange();
+      l.color = color;
+      schedulePlaceRender();
+      updatePlaceUi();
+    } else if (l.color !== color) {
+      mutateLayers(() => { l.color = color; });
+    }
+  }
+
+  function bindPlaceDock() {
+    $("placeModeBtn").addEventListener("click", openPlaceMode);
+    $("placeBackBtn").addEventListener("click", finishPlaceMode);
+    $("placeDoneBtn").addEventListener("click", finishPlaceMode);
+    $("placeAddTextBtn").addEventListener("click", addTextLayer);
+    $("placeUndoBtn").addEventListener("click", undoPlace);
+    $("placeRedoBtn").addEventListener("click", redoPlace);
+    $("placeClearBtn").addEventListener("click", clearAllLayers);
+    $("placeLastLayoutBtn").addEventListener("click", applyLastLayout);
+    $("placeDuplicateBtn").addEventListener("click", duplicateSelected);
+    $("placeForwardBtn").addEventListener("click", () => moveSelected(1));
+    $("placeBackwardBtn").addEventListener("click", () => moveSelected(-1));
+    $("placeDeleteBtn").addEventListener("click", deleteSelected);
+    $("logosImportBtn").addEventListener("click", pickAndImportLogos);
+    $("logosEmptyAddBtn").addEventListener("click", pickAndImportLogos);
+    $("logosExportBtn").addEventListener("click", exportLogos);
+    $("logosFolderBtn").addEventListener("click", async () => {
+      const path = await invoke("logos_dir");
+      invoke("open_in_explorer", { path, selectItem: false });
+    });
+
+    $("placeFontBtn").addEventListener("click", openFontPopover);
+    $("placeFontSearch").addEventListener("input", () => { state.place.fontFocus = 0; renderFontList(); });
+    $("placeFontSearch").addEventListener("keydown", (e) => {
+      const items = [...$("placeFontList").querySelectorAll(".font-item")];
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePopovers(); return; }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const n = items.length;
+        if (!n) return;
+        const cur = state.place.fontFocus;
+        state.place.fontFocus = e.key === "ArrowDown" ? Math.min(n - 1, cur + 1) : Math.max(0, cur - 1);
+        items.forEach((it, i) => it.classList.toggle("focused", i === state.place.fontFocus));
+        items[state.place.fontFocus]?.scrollIntoView({ block: "nearest" });
+        return;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const it = items[Math.max(0, state.place.fontFocus)];
+        if (it) pickFont(it.textContent);
+      }
+    });
+
+    $("placeColorBtn").addEventListener("click", openColorPopover);
+    const swatches = $("placeSwatches");
+    for (const c of SWATCHES) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "swatch";
+      b.style.background = c;
+      b.dataset.color = c;
+      b.title = c;
+      b.addEventListener("click", () => setTextColor(c));
+      swatches.appendChild(b);
+    }
+    $("placeCustomColor").addEventListener("input", (e) => setTextColor(e.target.value, true));
+    $("placeCustomColor").addEventListener("change", endContinuousChange);
+
+    $("placeTextOpacity").addEventListener("input", (e) => {
+      const l = selectedLayer();
+      if (!l) return;
+      beginContinuousChange();
+      l.opacity = Number(e.target.value) / 100;
+      schedulePlaceRender();
+      updatePlaceUi();
+    });
+    $("placeTextOpacity").addEventListener("change", endContinuousChange);
+    $("placeTextShadow").addEventListener("change", (e) => {
+      const l = selectedLayer();
+      if (l && l.type === "text") mutateLayers(() => { l.shadow = e.target.checked; });
+    });
+
+    $("placeTextSize").addEventListener("input", (e) => {
+      const l = selectedLayer();
+      if (!l || l.type !== "text") return;
+      beginContinuousChange();
+      l.size = Number(e.target.value) / 100;
+      schedulePlaceRender();
+      updatePlaceUi();
+    });
+    $("placeTextSize").addEventListener("change", endContinuousChange);
+
+    $("placeImageOpacity").addEventListener("input", (e) => {
+      const l = selectedLayer();
+      if (!l) return;
+      beginContinuousChange();
+      l.opacity = Number(e.target.value) / 100;
+      schedulePlaceRender();
+      updatePlaceUi();
+    });
+    $("placeImageOpacity").addEventListener("change", endContinuousChange);
+
+    $("placeBoldBtn").addEventListener("click", () => {
+      const l = selectedLayer();
+      if (l && l.type === "text") mutateLayers(() => { l.bold = !l.bold; });
+    });
+    $("placeItalicBtn").addEventListener("click", () => {
+      const l = selectedLayer();
+      if (l && l.type === "text") mutateLayers(() => { l.italic = !l.italic; });
+    });
+    document.querySelectorAll(".place-align").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const l = selectedLayer();
+        if (l && l.type === "text" && l.align !== btn.dataset.align) mutateLayers(() => { l.align = btn.dataset.align; });
+      });
+    });
+
+    // Klick außerhalb schließt offene Menüs
+    document.addEventListener("pointerdown", (e) => {
+      if (!e.target.closest(".popover-anchor")) closePopovers();
+    });
+
+    bindPlaceStage();
+  }
+
+  function updatePlaceUi() {
+    const p = state.place;
+    const l = selectedLayer();
+    const isText = Boolean(l && l.type === "text");
+    const isImage = Boolean(l && l.type === "image");
+    $("placeCtxNone").classList.toggle("hidden", Boolean(l));
+    $("placeCtxText").classList.toggle("hidden", !isText);
+    $("placeCtxImage").classList.toggle("hidden", !isImage);
+    $("placeCtxCommon").classList.toggle("hidden", !l);
+    $("placeUndoBtn").disabled = p.busy || !p.history.length;
+    $("placeRedoBtn").disabled = p.busy || !p.future.length;
+    $("placeClearBtn").disabled = p.busy || !p.layers.length;
+    $("placeClearBtn").classList.toggle("hidden", !p.layers.length && Boolean(p.lastLayout));
+    $("placeLastLayoutBtn").classList.toggle("hidden", Boolean(p.layers.length) || !p.lastLayout);
+    $("placeAddTextBtn").disabled = p.busy;
+    $("placeDoneBtn").disabled = p.busy;
+    $("placeBackBtn").disabled = p.busy;
+    const idx = l ? p.layers.indexOf(l) : -1;
+    $("placeForwardBtn").disabled = !l || idx === p.layers.length - 1;
+    $("placeBackwardBtn").disabled = !l || idx <= 0;
+
+    $("placeHint").textContent = p.logos.length ? t("place.hint") : t("place.hintEmpty");
+    $("placeHint").classList.toggle("faded", p.layers.length > 0 || p.busy);
+
+    if (isText) {
+      $("placeFontName").textContent = l.font;
+      $("placeFontName").style.fontFamily = `"${l.font}", sans-serif`;
+      $("placeTextSize").value = String(Math.round(l.size * 200) / 2);
+      updateSliderFill($("placeTextSize"));
+      $("placeColorSwatch").style.background = l.color;
+      $("placeBoldBtn").classList.toggle("active", Boolean(l.bold));
+      $("placeItalicBtn").classList.toggle("active", Boolean(l.italic));
+      document.querySelectorAll(".place-align").forEach((b) => b.classList.toggle("active", b.dataset.align === l.align));
+      const op = Math.round((l.opacity ?? 1) * 100);
+      $("placeTextOpacity").value = String(op);
+      updateSliderFill($("placeTextOpacity"));
+      $("placeTextOpacityText").textContent = `${op} %`;
+      $("placeTextShadow").checked = Boolean(l.shadow);
+      document.querySelectorAll("#placeSwatches .swatch").forEach((s) => s.classList.toggle("active", s.dataset.color.toLowerCase() === String(l.color).toLowerCase()));
+      if (/^#[0-9a-f]{6}$/i.test(l.color)) $("placeCustomColor").value = l.color;
+    }
+    if (isImage) {
+      const op = Math.round((l.opacity ?? 1) * 100);
+      $("placeImageOpacity").value = String(op);
+      updateSliderFill($("placeImageOpacity"));
+      $("placeImageOpacityText").textContent = `${op} %`;
+    }
+  }
+
+  function setPlaceBusy(busy) {
+    state.place.busy = busy;
+    $("placeBusyOverlay").classList.toggle("hidden", !busy);
+    updatePlaceUi();
+  }
+
+  // Neues Bild geladen: Ebenen gehören zum alten Bild und werden verworfen
+  function resetPlacement() {
+    const p = state.place;
+    if (p.active) closePlaceMode();
+    p.layers = [];
+    p.history = [];
+    p.future = [];
+    p.pendingSnapshot = null;
+    p.selectedId = null;
+    p.appliedSig = "[]";
+    p.hasOverlay = false;
+    if (p.mainBlobUrl) {
+      URL.revokeObjectURL(p.mainBlobUrl);
+      p.mainBlobUrl = null;
+    }
+    updateMainStageLabel();
+  }
+
+  // ---------- Modus öffnen / übernehmen ----------
+  async function openPlaceMode() {
+    if (!state.hasImage || state.place.active || state.clean.active) return;
+    const p = state.place;
+    p.active = true;
+    p.selectedId = null;
+    p.history = [];
+    p.future = [];
+    p.pendingSnapshot = null;
+    $("activeEditorState").classList.add("hidden");
+    $("placeModeState").classList.remove("hidden");
+    $("placeBaseImg").src = state.currentBlobUrl;
+    updatePlaceUi();
+    requestAnimationFrame(fitPlaceStage);
+    if (!p.fonts) {
+      invoke("list_font_families")
+        .then((f) => { p.fonts = f || []; })
+        .catch(() => { p.fonts = []; });
+    }
+    await refreshLogos();
+    await Promise.all(p.layers.filter((l) => l.type === "image").map((l) => ensureLogo(l.assetId)));
+    schedulePlaceRender();
+  }
+
+  function closePlaceMode() {
+    const p = state.place;
+    if (!p.active) return;
+    if (p.busy) setPlaceBusy(false);
+    p.editingId = null;
+    $("placeTextEditor").classList.add("hidden");
+    p.active = false;
+    p.drag = null;
+    p.selectedId = null;
+    closePopovers();
+    hideGuides();
+    $("placeSelection").classList.add("hidden");
+    $("placeModeState").classList.add("hidden");
+    $("activeEditorState").classList.remove("hidden");
+    requestAnimationFrame(fitStageWrappers);
+  }
+
+  // Rendert alle Ebenen in voller Bildauflösung als transparentes PNG
+  async function renderOverlayPng() {
+    const layers = state.place.layers;
+    await Promise.all(layers.filter((l) => l.type === "image").map((l) => ensureLogo(l.assetId)));
+    if (document.fonts && document.fonts.load) {
+      await Promise.all(layers.filter((l) => l.type === "text").map((l) => document.fonts.load(fontString(l, 48), l.text).catch(() => {})));
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = pImgW();
+    canvas.height = pImgH();
+    drawLayers(canvas.getContext("2d"), layers, 1);
+    return new Promise((resolve, reject) => {
+      canvas.toBlob(async (blob) => {
+        if (!blob) {
+          reject(new Error("place.err.render|canvas"));
+          return;
+        }
+        resolve(new Uint8Array(await blob.arrayBuffer()));
+      }, "image/png");
+    });
+  }
+
+  async function refreshMainImage() {
+    const p = state.place;
+    const previous = p.mainBlobUrl;
+    p.mainBlobUrl = null;
+    if (p.hasOverlay) {
+      const bytes = await invoke("get_main_image_bytes");
+      p.mainBlobUrl = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+    }
+    $("origPreviewImg").src = p.mainBlobUrl || state.currentBlobUrl;
+    updateMainStageLabel();
+    if (previous) setTimeout(() => URL.revokeObjectURL(previous), 1000);
+  }
+
+  function updateMainStageLabel() {
+    const has = state.place.hasOverlay;
+    const label = $("mainStageLabel");
+    label.dataset.i18n = has ? "stage.main" : "stage.original";
+    label.textContent = t(label.dataset.i18n);
+    $("mainPlacedBadge").classList.toggle("hidden", !has);
+  }
+
+  async function finishPlaceMode() {
+    const p = state.place;
+    if (!p.active || p.busy) return;
+    commitTextEdit();
+    closePopovers();
+    const sig = layersSnapshot();
+    if (sig !== p.appliedSig) {
+      setPlaceBusy(true);
+      try {
+        if (!p.layers.length) {
+          await invoke("overlay_clear");
+        } else {
+          const png = await renderOverlayPng();
+          await invoke("overlay_apply", png);
+        }
+        p.appliedSig = sig;
+        p.hasOverlay = p.layers.length > 0;
+        if (p.hasOverlay) saveLastLayout(p.layers);
+        await refreshMainImage();
+        setPlaceBusy(false);
+        showToast(p.hasOverlay ? t("place.appliedToast") : t("place.clearedToast"));
+      } catch (err) {
+        setPlaceBusy(false);
+        showToast(translateCodedError(err), null, true);
+        return;
+      }
+    }
+    closePlaceMode();
+  }
+
+  // Tastenkürzel im Platzieren-Modus. Gibt true zurück, wenn die Taste verarbeitet wurde.
+  function handlePlaceKeydown(e) {
+    const p = state.place;
+    if (!p.active || state.activeTab !== "editor") return false;
+    const el = document.activeElement;
+    if (el && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) && el.type !== "range" && el.type !== "checkbox") return false;
+    if (el && el.type === "range" && e.key.startsWith("Arrow")) return false;
+    const primaryMod = I18N.IS_MAC ? e.metaKey : e.ctrlKey;
+    const k = e.key.toLowerCase();
+    if (primaryMod && !e.altKey) {
+      if (k === "z") { e.preventDefault(); if (e.shiftKey) redoPlace(); else undoPlace(); return true; }
+      if (k === "y") { e.preventDefault(); redoPlace(); return true; }
+      if (k === "d") { e.preventDefault(); duplicateSelected(); return true; }
+      if (k === "s" || k === "e") {
+        e.preventDefault();
+        finishPlaceMode().then(() => { if (!state.place.active) openExportModal(); });
+        return true;
+      }
+      return false;
+    }
+    if (e.altKey) return false;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (!$("placeFontPopover").classList.contains("hidden") || !$("placeColorPopover").classList.contains("hidden")) closePopovers();
+      else if (p.selectedId) selectLayer(null);
+      else finishPlaceMode();
+      return true;
+    }
+    if (p.busy) return false;
+    if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); deleteSelected(); return true; }
+    if (k === "t" && !e.shiftKey) { e.preventDefault(); addTextLayer(); return true; }
+    const l = selectedLayer();
+    if (e.key === "Enter" && l && l.type === "text") { e.preventDefault(); startTextEdit(l.id); return true; }
+    const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    if (l && arrows[e.key]) {
+      e.preventDefault();
+      const step = (e.shiftKey ? 10 : 1) / placeDisplayScale();
+      const [dx, dy] = arrows[e.key];
+      mutateLayers(() => {
+        l.cx += (dx * step) / pImgW();
+        l.cy += (dy * step) / pImgH();
+        clampCenter(l);
+      });
+      return true;
+    }
     return false;
   }
 
@@ -862,15 +2093,10 @@
   }
 
   // ==================== LIBRARY ====================
-  function updateLibraryTabLabel(count) {
-    $("tabLibraryBtn").textContent = count > 0 ? t("tab.libraryCount", { count }) : t("tab.library");
-  }
-
   async function refreshLibraryCountOnly() {
     try {
       const items = await invoke("scan_library");
       state.libraryItems = items;
-      updateLibraryTabLabel(items.length);
       if (state.activeTab === "library") {
         renderLibraryGrid();
       }
@@ -882,7 +2108,6 @@
     try {
       const items = await invoke("scan_library");
       state.libraryItems = items;
-      updateLibraryTabLabel(items.length);
       renderLibraryGrid();
     } catch (err) {
       showToast(String(err), null, true);
@@ -1124,6 +2349,7 @@
 
     $("exportBtn").addEventListener("click", openExportModal);
     bindCleanEvents();
+    bindPlaceDock();
 
     // Toast actions
     $("toastExplorerBtn").addEventListener("click", () => {
@@ -1290,7 +2516,7 @@
         if (!$("settingsModal").classList.contains("hidden")) { closeSettingsModal(true); return; }
       }
       const anyModalOpen = ["confirmModal", "exportModal", "settingsModal"].some((id) => !$(id).classList.contains("hidden"));
-      if (!anyModalOpen && handleCleanKeydown(e)) return;
+      if (!anyModalOpen && (handleCleanKeydown(e) || handlePlaceKeydown(e))) return;
       const primaryMod = I18N.IS_MAC ? e.metaKey : e.ctrlKey;
       if (primaryMod && !e.altKey) {
         const k = e.key.toLowerCase();
@@ -1302,7 +2528,7 @@
         } else if (k === "o") {
           e.preventDefault();
           pickAndLoadImage();
-        } else if ((k === "s" || k === "e") && state.hasImage && !state.isExporting) {
+        } else if ((k === "s" || k === "e") && state.hasImage && !state.isExporting && !state.clean.active) {
           e.preventDefault();
           openExportModal();
         }
@@ -1315,6 +2541,7 @@
     window.addEventListener("resize", () => {
       fitStageWrappers();
       fitCleanStage();
+      fitPlaceStage();
     });
 
     // Clipboard Paste (Ctrl+V image) — unter macOS übernimmt pasteClipboardImageNative()
@@ -1357,16 +2584,27 @@
     const webview = getCurrentWebview();
     await webview.onDragDropEvent((event) => {
       const tType = event.payload.type;
+      const intoLibrary = state.place.active && state.activeTab === "editor";
       if (tType === "enter" || tType === "over") {
+        if (intoLibrary) {
+          $("placeSidebar").classList.add("drop-target");
+          return;
+        }
         $("dragOverlay").classList.remove("hidden");
       } else if (tType === "leave") {
         $("dragOverlay").classList.add("hidden");
+        $("placeSidebar").classList.remove("drop-target");
       } else if (tType === "drop") {
         $("dragOverlay").classList.add("hidden");
+        $("placeSidebar").classList.remove("drop-target");
         const paths = event.payload.paths || [];
-        if (paths.length > 0) {
-          loadImageFromPath(paths[0], true);
+        if (paths.length === 0) return;
+        if (intoLibrary) {
+          // Im Platzieren-Modus landen Bilder und ZIP-Pakete in der Logo-Bibliothek
+          if (!state.place.busy) importLogoPaths(paths, event.payload.position);
+          return;
         }
+        loadImageFromPath(paths[0], true);
       }
     });
 
@@ -1410,6 +2648,8 @@
     syncDarknessUi(false);
     syncLyricsUi(false);
     updateCleanUi();
+    state.place.lastLayout = readLastLayout();
+    updatePlaceUi();
     $("libraryPathLabel").textContent = state.settings.OutputDirectory;
 
     await bindTauriEvents();

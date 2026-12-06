@@ -11,8 +11,11 @@
   let isHoldingOriginal = false;
   let loadedImageVersion = -1;
   let currentBlobUrl = null;
-  // Key basiert auf dem bereinigten Bild: "Original" zeigt dann das echte Original (Main)
+  // Main weicht vom Key-Grundbild ab (Key bereinigt oder Logos/Texte auf Main platziert):
+  // "Original" zeigt dann das echte Main-Bild
   let hasCleaned = false;
+  let hasOverlay = false;
+  const hasSeparateMain = () => hasCleaned || hasOverlay;
   let origLoadedVersion = -1;
   let origBlobUrl = null;
   let isFullscreen = false;
@@ -88,10 +91,10 @@
   }
 
   async function refreshOriginalIfNeeded(version) {
-    if (!hasCleaned || isStaticPreview || version === origLoadedVersion || version === 0) return;
+    if (!hasSeparateMain() || isStaticPreview || version === origLoadedVersion || version === 0) return;
     origLoadedVersion = version;
     try {
-      const bytes = await invoke("get_current_image_bytes");
+      const bytes = await invoke("get_main_image_bytes");
       const nextUrl = URL.createObjectURL(new Blob([bytes]));
       $("popupOrigImg").src = nextUrl;
       if (origBlobUrl) URL.revokeObjectURL(origBlobUrl);
@@ -107,7 +110,7 @@
       : t("popup.live");
     $("hudStatusDot").style.background = isStaticPreview ? "#ffffff" : "#22c55e";
 
-    $("popupOrigImg").classList.toggle("hidden", !(isHoldingOriginal && hasCleaned && !isStaticPreview));
+    $("popupOrigImg").classList.toggle("hidden", !(isHoldingOriginal && hasSeparateMain() && !isStaticPreview));
     const effectiveOpacity = isStaticPreview || isHoldingOriginal ? 0 : darknessPercent / 100;
     $("popupDarkOverlay").style.opacity = String(effectiveOpacity);
 
@@ -127,6 +130,7 @@
     showLyrics = payload.showLyrics;
     isStaticPreview = Boolean(payload.isStaticPreview);
     hasCleaned = Boolean(payload.hasCleaned);
+    hasOverlay = Boolean(payload.hasOverlay);
     $("hudModeLabel").dataset.label = payload.staticLabel || "";
 
     if (payload.language) {

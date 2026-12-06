@@ -97,6 +97,36 @@ pub fn encode_preview_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Legt eine Ebene (z. B. platzierte Logos und Texte) mit normalem Alpha-Blending über das
+/// Grundbild. Pixel, an denen die Ebene völlig transparent ist, bleiben bitgenau erhalten.
+pub fn composite_over(base: &RgbaImage, overlay: &RgbaImage) -> RgbaImage {
+    let mut out = base.clone();
+    for (dst, src) in out.pixels_mut().zip(overlay.pixels()) {
+        let sa = src.0[3] as u32;
+        if sa == 0 {
+            continue;
+        }
+        if sa == 255 {
+            *dst = *src;
+            continue;
+        }
+        let da = dst.0[3] as u32;
+        // Alles in 1/255-Schritten, gerundet: out_a = sa + da * (1 - sa)
+        let inv = 255 - sa;
+        let out_a_x255 = sa * 255 + da * inv; // skaliert mit 255
+        if out_a_x255 == 0 {
+            dst.0 = [0, 0, 0, 0];
+            continue;
+        }
+        for c in 0..3 {
+            let num = src.0[c] as u32 * sa * 255 + dst.0[c] as u32 * da * inv;
+            dst.0[c] = ((num + out_a_x255 / 2) / out_a_x255).min(255) as u8;
+        }
+        dst.0[3] = ((out_a_x255 + 127) / 255).min(255) as u8;
+    }
+    out
+}
+
 /// Legt eine schwarze Ebene mit Deckkraft `darkness_opacity` (0.0 = Original, 1.0 = Schwarz)
 /// pixelgenau über das Quellbild in voller Originalauflösung.
 pub fn darken_image(source: &DynamicImage, darkness_opacity: f64) -> RgbaImage {
@@ -267,4 +297,28 @@ fn gcd(mut a: u32, mut b: u32) -> u32 {
         a = t;
     }
     a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_composite_over_keeps_transparent_areas_bit_exact() {
+        let mut base = RgbaImage::new(4, 1);
+        base.put_pixel(0, 0, Rgba([10, 20, 30, 255]));
+        base.put_pixel(1, 0, Rgba([200, 100, 50, 255]));
+        base.put_pixel(2, 0, Rgba([0, 0, 0, 255]));
+        base.put_pixel(3, 0, Rgba([7, 8, 9, 0]));
+        let mut ov = RgbaImage::new(4, 1);
+        ov.put_pixel(0, 0, Rgba([255, 255, 255, 0]));
+        ov.put_pixel(1, 0, Rgba([1, 2, 3, 255]));
+        ov.put_pixel(2, 0, Rgba([255, 255, 255, 128]));
+        ov.put_pixel(3, 0, Rgba([100, 100, 100, 128]));
+        let out = composite_over(&base, &ov);
+        assert_eq!(out.get_pixel(0, 0).0, [10, 20, 30, 255]);
+        assert_eq!(out.get_pixel(1, 0).0, [1, 2, 3, 255]);
+        assert_eq!(out.get_pixel(2, 0).0, [128, 128, 128, 255]);
+        assert_eq!(out.get_pixel(3, 0).0, [100, 100, 100, 128]);
+    }
 }

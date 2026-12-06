@@ -175,6 +175,7 @@ pub fn build_export_plan(
 pub fn export_pair(
     source_path: Option<&Path>,
     source_image: &DynamicImage,
+    main_override: Option<&DynamicImage>,
     key_source: Option<&DynamicImage>,
     had_exif_orientation: bool,
     darkness_percent: u8,
@@ -191,8 +192,10 @@ pub fn export_pair(
         fs::create_dir_all(p).map_err(|e| format!("Ordnerfehler: {e}"))?;
     }
 
-    // 1. Main-Bild speichern (verlustfreie 1:1 Kopie falls Originalformat unverändert)
-    let can_copy = settings.export_format == ExportImageFormat::KeepOriginal
+    // 1. Main-Bild speichern (verlustfreie 1:1 Kopie falls Originalformat unverändert und
+    //    keine Logos/Texte platziert wurden)
+    let can_copy = main_override.is_none()
+        && settings.export_format == ExportImageFormat::KeepOriginal
         && !had_exif_orientation
         && source_path
             .and_then(|p| p.extension().and_then(|e| e.to_str()))
@@ -211,7 +214,7 @@ pub fn export_pair(
             }
         }
     } else {
-        imaging::save_image_atomic(source_image, main_path, settings.jpeg_quality)?;
+        imaging::save_image_atomic(main_override.unwrap_or(source_image), main_path, settings.jpeg_quality)?;
     }
 
     // 2. Key-Bild pixelgenau abdunkeln & speichern

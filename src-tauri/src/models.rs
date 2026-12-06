@@ -206,6 +206,8 @@ pub struct LiveSyncPayload {
     pub has_image: bool,
     /// Key basiert auf dem bereinigten Bild ("Logos und Text entfernen")
     pub has_cleaned: bool,
+    /// Auf Main sind Logos oder Texte platziert
+    pub has_overlay: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

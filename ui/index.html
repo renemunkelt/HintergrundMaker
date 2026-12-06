@@ -17,7 +17,7 @@
 
       <nav class="segmented" aria-label="Navigation">
         <button id="tabEditorBtn" class="seg-btn active" type="button" data-i18n="tab.editor">Editor</button>
-        <button id="tabLibraryBtn" class="seg-btn" type="button">Bibliothek</button>
+        <button id="tabLibraryBtn" class="seg-btn" type="button" data-i18n="tab.library">Bibliothek</button>
       </nav>
 
       <div class="topbar-actions">
@@ -79,7 +79,10 @@
             <!-- LEFT: ORIGINAL -->
             <div class="stage-col">
               <div class="stage-header">
-                <span class="stage-label" data-i18n="stage.original">ORIGINAL</span>
+                <div class="stage-label-group">
+                  <span id="mainStageLabel" class="stage-label" data-i18n="stage.original">ORIGINAL</span>
+                  <span id="mainPlacedBadge" class="stage-badge stage-badge-outline hidden" data-i18n="stage.placed" data-i18n-title="stage.placedTitle" title="Auf Main sind Logos oder Texte platziert">Platziert</span>
+                </div>
                 <span id="imageMetaSummary" class="stage-meta"></span>
               </div>
               <div class="stage-frame">
@@ -132,6 +135,15 @@
                 <span class="dock-btn-label" data-i18n="dock.clean">Bereinigen</span>
               </button>
 
+              <button id="placeModeBtn" class="btn btn-ghost" type="button" data-i18n-title="dock.placeTitle" title="Logos, Bilder und Text auf Main platzieren">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                  <polyline points="2 17 12 22 22 17" />
+                  <polyline points="2 12 12 17 22 12" />
+                </svg>
+                <span class="dock-btn-label" data-i18n="dock.place">Platzieren</span>
+              </button>
+
               <div class="dock-divider"></div>
 
               <span class="dock-label" data-i18n="dock.darkness">Abdunklung</span>
@@ -181,19 +193,34 @@
         </div>
 
         <!-- Bereinigen-Modus: Logos und Text für den Key entfernen -->
-        <div id="cleanModeState" class="editor-active clean-mode hidden">
-          <div class="stage-header">
-            <div class="stage-label-group">
-              <span class="stage-label" data-i18n="clean.title">LOGOS UND TEXT ENTFERNEN</span>
-              <span id="cleanStateBadge" class="stage-badge stage-badge-outline hidden" data-i18n="stage.cleaned">Bereinigt</span>
-            </div>
-            <span class="stage-meta clean-hint" data-i18n="clean.hint">Logos oder Schrift großzügig übermalen, dann „Entfernen“. Gilt nur für den Key, Main bleibt das Original.</span>
-            <button id="cleanCloseBtn" class="btn btn-secondary clean-close-btn" type="button" data-i18n-title="clean.doneTitle" title="Zurück zum Editor (Esc)">
-              <span data-i18n="clean.done">Fertig</span>
+        <div id="cleanModeState" class="editor-active mode-view hidden">
+          <div class="mode-bar">
+            <button id="cleanBackBtn" class="mode-back" type="button" data-i18n-title="mode.backTitle" title="Zurück zum Editor (Esc)">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
+              <span data-i18n="mode.back">Editor</span>
             </button>
+            <div class="mode-heading">
+              <span class="mode-title" data-i18n="clean.title">Logos und Text entfernen</span>
+              <span class="mode-scope" data-i18n="clean.scope" data-i18n-title="clean.scopeTitle" title="Gilt nur für den Key, Main bleibt das Original">Key</span>
+              <span id="cleanStateBadge" class="mode-status hidden"><span class="mode-status-dot"></span><span data-i18n="stage.cleaned">Bereinigt</span></span>
+            </div>
+            <div class="mode-actions">
+              <div id="cleanCompareGroup" class="segmented" data-i18n-title="clean.compareTitle" title="Original und bereinigtes Bild vergleichen">
+                <button id="cleanViewOriginal" class="seg-btn seg-compact" type="button" data-i18n="clean.viewOriginal">Original</button>
+                <button id="cleanViewCleaned" class="seg-btn seg-compact active" type="button" data-i18n="clean.viewCleaned">Bereinigt</button>
+              </div>
+              <button id="cleanResetBtn" class="btn btn-ghost" type="button" data-i18n-title="clean.resetTitle" title="Alle Bereinigungen verwerfen">
+                <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10" /><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" /></svg>
+                <span data-i18n="clean.reset">Zurücksetzen</span>
+              </button>
+              <button id="cleanCloseBtn" class="btn btn-secondary mode-done" type="button" data-i18n-title="clean.doneTitle" title="Zurück zum Editor (Esc)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
+                <span data-i18n="clean.done">Fertig</span>
+              </button>
+            </div>
           </div>
 
-          <div id="cleanFrame" class="stage-frame">
+          <div id="cleanFrame" class="stage-frame mode-stage">
             <div id="cleanWrap" class="image-wrap clean-wrap">
               <img id="cleanBaseImg" class="stage-img" alt="" draggable="false" />
               <canvas id="cleanMaskCanvas" class="clean-mask-canvas"></canvas>
@@ -206,44 +233,224 @@
                 </div>
               </div>
             </div>
+            <div id="cleanHint" class="stage-hint" data-i18n="clean.hint">Logos oder Schrift großzügig übermalen, dann „Entfernen“</div>
           </div>
 
           <div class="dock-wrap">
             <div class="floating-dock">
               <div class="segmented">
-                <button id="cleanToolBrush" class="seg-btn seg-compact active" type="button" data-i18n="clean.brush" data-i18n-title="clean.brushTitle" title="Pinsel (B)">Pinsel</button>
-                <button id="cleanToolEraser" class="seg-btn seg-compact" type="button" data-i18n="clean.eraser" data-i18n-title="clean.eraserTitle" title="Radierer (E)">Radierer</button>
+                <button id="cleanToolBrush" class="seg-btn seg-compact seg-icon active" type="button" data-i18n-title="clean.brushTitle" title="Pinsel (B)">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9.06 11.9l8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08" /><path d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z" /></svg>
+                  <span data-i18n="clean.brush">Pinsel</span>
+                </button>
+                <button id="cleanToolEraser" class="seg-btn seg-compact seg-icon" type="button" data-i18n-title="clean.eraserTitle" title="Radierer (E)">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20H8l-4.3-4.3a1.5 1.5 0 0 1 0-2.1L13.6 3.7a1.5 1.5 0 0 1 2.1 0l4.6 4.6a1.5 1.5 0 0 1 0 2.1L11 20" /><line x1="7" y1="10.5" x2="13.5" y2="17" /></svg>
+                  <span data-i18n="clean.eraser">Radierer</span>
+                </button>
               </div>
 
+              <div class="dock-divider"></div>
+
               <span class="dock-label clean-size-label" data-i18n="clean.size">Größe</span>
+              <span class="brush-preview" aria-hidden="true"><span id="cleanSizeDot" class="brush-preview-dot"></span></span>
               <input id="cleanSizeSlider" class="minimal-slider clean-size-slider" type="range" min="4" max="160" step="1" value="36" data-i18n-title="clean.sizeTitle" title="Pinselgröße ([ und ])" />
-              <span id="cleanSizeText" class="dock-percent clean-size-text">36</span>
+              <span id="cleanSizeText" class="dock-value">36</span>
+
+              <div class="dock-divider"></div>
 
               <button id="cleanUndoBtn" class="btn btn-ghost icon-btn-sm" type="button" data-i18n-title="clean.undo" title="Rückgängig (Strg+Z)">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="9 14 4 9 9 4" />
-                  <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
-                </svg>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4" /><path d="M20 20v-7a4 4 0 0 0-4-4H4" /></svg>
               </button>
               <button id="cleanClearBtn" class="btn btn-ghost" type="button" data-i18n="clean.clear" data-i18n-title="clean.clearTitle" title="Alle Markierungen löschen">Alles löschen</button>
 
               <div class="dock-divider"></div>
 
-              <div id="cleanCompareGroup" class="segmented" data-i18n-title="clean.compareTitle" title="Original und bereinigtes Bild vergleichen">
-                <button id="cleanViewOriginal" class="seg-btn seg-compact" type="button" data-i18n="clean.viewOriginal">Original</button>
-                <button id="cleanViewCleaned" class="seg-btn seg-compact active" type="button" data-i18n="clean.viewCleaned">Bereinigt</button>
+              <button id="cleanApplyBtn" class="btn btn-primary" type="button" data-i18n-title="clean.applyTitle" title="Markierte Stellen mit KI füllen (Enter)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z" /><path d="M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" /></svg>
+                <span data-i18n="clean.apply">Entfernen</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Platzieren-Modus: Logos, Bilder und Text auf Main -->
+        <div id="placeModeState" class="editor-active mode-view hidden">
+          <div class="mode-bar">
+            <button id="placeBackBtn" class="mode-back" type="button" data-i18n-title="mode.backTitle" title="Zurück zum Editor (Esc)">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
+              <span data-i18n="mode.back">Editor</span>
+            </button>
+            <div class="mode-heading">
+              <span class="mode-title" data-i18n="place.title">Logos und Text platzieren</span>
+              <span class="mode-scope" data-i18n="place.scope" data-i18n-title="place.scopeTitle" title="Gilt nur für Main, der Key bleibt unverändert">Main</span>
+            </div>
+            <div class="mode-actions">
+              <button id="placeDoneBtn" class="btn btn-primary mode-done" type="button" data-i18n-title="place.doneTitle" title="Übernehmen und zurück zum Editor (Esc)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
+                <span data-i18n="place.done">Fertig</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="place-body">
+            <div id="placeFrame" class="stage-frame mode-stage">
+              <div id="placeWrap" class="image-wrap place-wrap">
+                <img id="placeBaseImg" class="stage-img" alt="" draggable="false" />
+                <canvas id="placeCanvas" class="place-canvas"></canvas>
+                <div id="placeGuideV" class="place-guide place-guide-v hidden"></div>
+                <div id="placeGuideH" class="place-guide place-guide-h hidden"></div>
+                <div id="placeSelection" class="place-selection hidden">
+                  <span class="place-handle" data-corner="nw"></span>
+                  <span class="place-handle" data-corner="ne"></span>
+                  <span class="place-handle" data-corner="sw"></span>
+                  <span class="place-handle" data-corner="se"></span>
+                </div>
+                <textarea id="placeTextEditor" class="place-text-editor hidden" spellcheck="false" rows="1"></textarea>
+                <div id="placeBusyOverlay" class="clean-busy hidden">
+                  <div class="clean-busy-card">
+                    <span class="clean-busy-text" data-i18n="place.applying">Wird übernommen…</span>
+                    <div class="progress-track"><div class="progress-fill indeterminate"></div></div>
+                  </div>
+                </div>
               </div>
-              <button id="cleanResetBtn" class="btn btn-ghost" type="button" data-i18n="clean.reset" data-i18n-title="clean.resetTitle" title="Alle Bereinigungen verwerfen">Zurücksetzen</button>
+              <div id="placeHint" class="stage-hint" data-i18n="place.hint">Logo anklicken oder auf das Bild ziehen</div>
+            </div>
+
+            <aside id="placeSidebar" class="place-sidebar">
+              <div class="side-header">
+                <span class="side-title" data-i18n="logos.title">Logos &amp; Bilder</span>
+                <div class="side-actions">
+                  <button id="logosImportBtn" class="btn btn-ghost icon-btn-sm" type="button" data-i18n-title="logos.importTitle" title="Bilder oder ZIP importieren">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>
+                  </button>
+                  <button id="logosExportBtn" class="btn btn-ghost icon-btn-sm" type="button" data-i18n-title="logos.exportTitle" title="Bibliothek als ZIP exportieren">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="17 8 12 3 7 8" /><line x1="12" y1="3" x2="12" y2="15" /></svg>
+                  </button>
+                  <button id="logosFolderBtn" class="btn btn-ghost icon-btn-sm" type="button" data-i18n-title="logos.folderTitle" title="Bibliotheksordner im Explorer öffnen">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" /></svg>
+                  </button>
+                </div>
+              </div>
+
+              <div id="logosEmpty" class="logos-empty hidden">
+                <div class="logos-empty-icon">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2" /><circle cx="8.5" cy="8.5" r="1.5" /><polyline points="21 15 16 10 5 21" /></svg>
+                </div>
+                <span class="logos-empty-title" data-i18n="logos.emptyTitle">Noch keine Logos</span>
+                <span class="logos-empty-text" data-i18n="logos.emptyText">Bilder oder eine ZIP-Datei hierher ziehen</span>
+                <button id="logosEmptyAddBtn" class="btn btn-secondary" type="button" data-i18n="logos.choose">Dateien wählen</button>
+                <span class="logos-empty-hint">PNG · JPG · WebP · SVG · ZIP</span>
+              </div>
+
+              <div id="logosScroll" class="logos-scroll">
+                <div id="logosGrid" class="logos-grid"></div>
+              </div>
+
+              <div id="logosFooter" class="side-footer hidden" data-i18n="logos.footer">Klicken oder aufs Bild ziehen. Dateien und ZIPs hier ablegen.</div>
+            </aside>
+          </div>
+
+          <div class="dock-wrap">
+            <div id="placeDock" class="floating-dock">
+              <button id="placeAddTextBtn" class="btn btn-ghost" type="button" data-i18n-title="place.addTextTitle" title="Text hinzufügen (T)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 7 4 4 20 4 20 7" /><line x1="9" y1="20" x2="15" y2="20" /><line x1="12" y1="4" x2="12" y2="20" /></svg>
+                <span class="dock-btn-label" data-i18n="place.addText">Text</span>
+              </button>
+              <button id="placeUndoBtn" class="btn btn-ghost icon-btn-sm" type="button" data-i18n-title="place.undo" title="Rückgängig (Strg+Z)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4" /><path d="M20 20v-7a4 4 0 0 0-4-4H4" /></svg>
+              </button>
+              <button id="placeRedoBtn" class="btn btn-ghost icon-btn-sm" type="button" data-i18n-title="place.redo" title="Wiederholen (Strg+Umschalt+Z)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 14 20 9 15 4" /><path d="M4 20v-7a4 4 0 0 1 4-4h12" /></svg>
+              </button>
 
               <div class="dock-divider"></div>
 
-              <button id="cleanApplyBtn" class="btn btn-primary" type="button" data-i18n-title="clean.applyTitle" title="Markierte Stellen mit KI füllen (Enter)">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z" />
-                  <path d="M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" />
-                </svg>
-                <span data-i18n="clean.apply">Entfernen</span>
-              </button>
+              <!-- Keine Auswahl -->
+              <div id="placeCtxNone" class="dock-group">
+                <span class="dock-hint" data-i18n="place.noSelection">Element anklicken zum Bearbeiten</span>
+                <button id="placeLastLayoutBtn" class="btn btn-ghost hidden" type="button" data-i18n-title="place.lastLayoutTitle" title="Logos und Texte vom vorherigen Bild übernehmen">
+                  <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><polyline points="3 3 3 8 8 8" /><polyline points="12 7 12 12 15 14" /></svg>
+                  <span data-i18n="place.lastLayout">Letzte Anordnung</span>
+                </button>
+                <button id="placeClearBtn" class="btn btn-ghost" type="button" data-i18n="place.clearAll" data-i18n-title="place.clearAllTitle" title="Alle Logos und Texte entfernen">Alle entfernen</button>
+              </div>
+
+              <!-- Text ausgewählt -->
+              <div id="placeCtxText" class="dock-group hidden">
+                <div class="popover-anchor">
+                  <button id="placeFontBtn" class="font-trigger" type="button" data-i18n-title="place.fontTitle" title="Schriftart">
+                    <span id="placeFontName" class="font-trigger-name">Segoe UI</span>
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9" /></svg>
+                  </button>
+                  <div id="placeFontPopover" class="popover font-popover hidden">
+                    <input id="placeFontSearch" class="text-input popover-search" type="text" data-i18n-placeholder="place.fontSearch" placeholder="Schrift suchen…" spellcheck="false" />
+                    <div id="placeFontList" class="font-list"></div>
+                  </div>
+                </div>
+                <input id="placeTextSize" class="minimal-slider place-size-slider" type="range" min="1" max="40" step="0.5" value="8" data-i18n-title="place.textSizeTitle" title="Schriftgröße" />
+                <div class="popover-anchor">
+                  <button id="placeColorBtn" class="color-trigger" type="button" data-i18n-title="place.styleTitle" title="Farbe, Deckkraft und Schatten">
+                    <span id="placeColorSwatch" class="color-swatch-dot"></span>
+                  </button>
+                  <div id="placeColorPopover" class="popover color-popover hidden">
+                    <div class="popover-label" data-i18n="place.color">Farbe</div>
+                    <div id="placeSwatches" class="swatch-grid"></div>
+                    <label class="custom-color-row">
+                      <input id="placeCustomColor" type="color" value="#ffffff" />
+                      <span data-i18n="place.customColor">Eigene Farbe</span>
+                    </label>
+                    <div class="popover-divider"></div>
+                    <div class="row-between">
+                      <span class="popover-label" data-i18n="place.opacity">Deckkraft</span>
+                      <span id="placeTextOpacityText" class="dock-value-sm">100 %</span>
+                    </div>
+                    <input id="placeTextOpacity" class="minimal-slider" type="range" min="5" max="100" step="1" value="100" />
+                    <label class="switch-row popover-switch">
+                      <input id="placeTextShadow" class="switch-input" type="checkbox" />
+                      <span data-i18n="place.shadow">Schatten</span>
+                    </label>
+                  </div>
+                </div>
+                <div class="segmented seg-tight">
+                  <button id="placeBoldBtn" class="seg-btn seg-glyph" type="button" data-i18n-title="place.bold" title="Fett"><b>B</b></button>
+                  <button id="placeItalicBtn" class="seg-btn seg-glyph" type="button" data-i18n-title="place.italic" title="Kursiv"><i class="glyph-italic">I</i></button>
+                </div>
+                <div class="segmented seg-tight">
+                  <button class="seg-btn seg-glyph place-align" data-align="left" type="button" data-i18n-title="place.alignLeft" title="Linksbündig">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="20" y1="6" x2="4" y2="6" /><line x1="14" y1="12" x2="4" y2="12" /><line x1="17" y1="18" x2="4" y2="18" /></svg>
+                  </button>
+                  <button class="seg-btn seg-glyph place-align" data-align="center" type="button" data-i18n-title="place.alignCenter" title="Zentriert">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="20" y1="6" x2="4" y2="6" /><line x1="17" y1="12" x2="7" y2="12" /><line x1="19" y1="18" x2="5" y2="18" /></svg>
+                  </button>
+                  <button class="seg-btn seg-glyph place-align" data-align="right" type="button" data-i18n-title="place.alignRight" title="Rechtsbündig">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="20" y1="6" x2="4" y2="6" /><line x1="20" y1="12" x2="10" y2="12" /><line x1="20" y1="18" x2="7" y2="18" /></svg>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Bild ausgewählt -->
+              <div id="placeCtxImage" class="dock-group hidden">
+                <span class="dock-label" data-i18n="place.opacity">Deckkraft</span>
+                <input id="placeImageOpacity" class="minimal-slider place-size-slider" type="range" min="5" max="100" step="1" value="100" />
+                <span id="placeImageOpacityText" class="dock-value">100 %</span>
+              </div>
+
+              <!-- Gemeinsame Aktionen für die Auswahl -->
+              <div id="placeCtxCommon" class="dock-group hidden">
+                <div class="dock-divider"></div>
+                <button id="placeDuplicateBtn" class="btn btn-ghost icon-btn-sm" type="button" data-i18n-title="place.duplicate" title="Duplizieren (Strg+D)">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
+                </button>
+                <button id="placeForwardBtn" class="btn btn-ghost icon-btn-sm" type="button" data-i18n-title="place.forward" title="Nach vorne">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="20" x2="12" y2="9" /><polyline points="7 13 12 8 17 13" /><line x1="5" y1="4" x2="19" y2="4" /></svg>
+                </button>
+                <button id="placeBackwardBtn" class="btn btn-ghost icon-btn-sm" type="button" data-i18n-title="place.backward" title="Nach hinten">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="4" x2="12" y2="15" /><polyline points="7 11 12 16 17 11" /><line x1="5" y1="20" x2="19" y2="20" /></svg>
+                </button>
+                <button id="placeDeleteBtn" class="btn btn-danger-ghost icon-btn-sm" type="button" data-i18n-title="place.delete" title="Entfernen (Entf)">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" /><path d="M10 11v6" /><path d="M14 11v6" /><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" /></svg>
+                </button>
+              </div>
             </div>
           </div>
         </div>

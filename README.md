@@ -52,6 +52,7 @@ Einfach **`HintergrundMaker.exe`** (~17 MB, inklusive der KI-Laufzeit für „Lo
   - Lädt `Main` und `Key` (Rec.709 10-bit YCbCr 4:2:2 + 12-bit Alpha, RLE-komprimiert) auf die nächsten **2 freien Slots** im Media Pool (überschreibt keine belegten Slots).
   - Option **„Direkt anwenden“**: Schaltet Media Player 1 auf `Main` und Media Player 2 auf `Key`.
 - **Logos und Text entfernen (nur Key)**: Störende Logos, Schriftzüge oder Wasserzeichen im Editor mit einem Pinsel übermalen, eine lokale KI (LaMa) füllt die Stellen passend auf. `Main` bleibt immer das unveränderte Original. Siehe [Logos und Text entfernen](#logos-und-text-entfernen).
+- **Logos, Bilder und Text platzieren (nur Main)**: Eigene Logos und Bilder aus einer lokalen Bibliothek per Ziehen auf `Main` legen, Texte mit den auf dem Rechner installierten Schriftarten schreiben, verschieben, skalieren und ausrichten. Die Bibliothek lässt sich als ZIP exportieren und importieren. Siehe [Logos, Bilder und Text platzieren](#logos-bilder-und-text-platzieren).
 - **Heller & Dunkler Modus**: Minimalistisches Design mit 1-Klick-Theme-Wechsel (Standard: Hell).
 - **Mehrsprachig (Deutsch · English · Norsk)**: Direkt in den Einstellungen umschaltbar und dauerhaft gespeichert — inklusive passendem Liedtext-Vorschaubild für jede Sprache.
 
@@ -82,6 +83,24 @@ Das Modell ist nicht in der App enthalten. Beim ersten Klick auf **Entfernen** f
 - **LaMa** (Resolution-robust Large Mask Inpainting with Fourier Convolutions), R. Suvorov et al., WACV 2022, [advimman/lama](https://github.com/advimman/lama): **Apache License 2.0**.
 - ONNX-Export [Carve/LaMa-ONNX](https://huggingface.co/Carve/LaMa-ONNX) und die verwendete int4/int8-Variante [othytenk/lama-int4-int8](https://huggingface.co/othytenk/lama-int4-int8): **Apache License 2.0**.
 - Das Modell wurde auf dem Datensatz **Places2** trainiert: B. Zhou, A. Lapedriza, A. Khosla, A. Oliva, A. Torralba, „Places: A 10 Million Image Database for Scene Recognition“, IEEE TPAMI 2017, [places2.csail.mit.edu](http://places2.csail.mit.edu/), lizenziert unter **CC BY 4.0**.
+
+## Logos, Bilder und Text platzieren
+
+Im Editor öffnet **Platzieren** (in der unteren Leiste) eine große Ansicht von `Main` mit der Bibliothek **Logos und Bilder** rechts daneben.
+
+- **Bibliothek füllen:** Mit **Dateien wählen** oder per Drag & Drop eigene Logos und Bilder hinzufügen (PNG, JPG, WebP, GIF, BMP, SVG). Eine **ZIP-Datei** wird einfach in die Bibliothek gezogen oder ausgewählt, ihr Inhalt wird übernommen. Doppelte Dateien werden am Inhalt erkannt und übersprungen.
+- **Teilen:** Über **Exportieren** wird die ganze Bibliothek als ZIP gespeichert. Diese ZIP kann jemand anderes direkt wieder importieren.
+- **Platzieren:** Ein Logo anklicken (landet in der Bildmitte) oder auf das Bild ziehen (landet genau dort). Ebenen lassen sich verschieben, an den Ecken proportional skalieren, duplizieren (`Strg+D`), nach vorne oder hinten legen, in der Deckkraft ändern und löschen (`Entf`). Beim Verschieben rasten sie an Bildmitte, Rändern und 5-%-Sicherheitsabstand ein (`Alt` gedrückt halten schaltet das Einrasten ab). Pfeiltasten verschieben pixelweise, mit `Umschalt` in größeren Schritten.
+- **Text:** **Text** (oder Taste `T`) fügt einen Text ein, der direkt im Bild bearbeitet wird (Doppelklick oder `Enter` zum erneuten Bearbeiten). Schriftart aus allen lokal installierten Schriften (mit Suche), Größe, Farbe, Deckkraft, Schatten, Fett, Kursiv und Ausrichtung.
+- **Rückgängig und Wiederholen** (`Strg+Z`, `Strg+Umschalt+Z`) für alle Schritte. **Letzte Anordnung** legt die Logos und Texte des vorherigen Bildes erneut an.
+- **Übernehmen** (oder **Editor** bzw. `Esc`) rechnet die Ebenen in voller Bildauflösung auf `Main` ein. Danach steht im Editor **MAIN · Platziert**. Live-Fenster, Export und ATEM-Upload verwenden dieses Bild. Der **Key bleibt unverändert** (ggf. bereinigt, aber ohne Logos und Texte). Ohne platzierte Ebenen bleibt `Main` eine verlustfreie 1:1-Kopie des Originals.
+
+### Sicherheit der Bibliothek
+
+- Alles bleibt lokal, es gibt keine Netzwerkverbindung für diese Funktion.
+- Speicherort: `%APPDATA%\HintergrundMaker\logos` (macOS: `~/Library/Application Support/HintergrundMaker/logos`). Über das Ordner-Symbol in der Bibliothek direkt erreichbar.
+- Beim Import (einzeln oder aus ZIP) werden nur Bilddateien übernommen. Jede Datei wird am Inhalt geprüft (echtes Bildformat bzw. SVG ohne Entity-Definitionen), Ordnerstrukturen und Pfade aus der ZIP werden verworfen (nur der reine Dateiname, bereinigt), es gibt Obergrenzen für Dateigröße, Bildmaße, Anzahl und Gesamtgröße. Alles andere in einer ZIP wird ignoriert und nie entpackt.
+- SVG-Dateien werden ausschließlich als Bild angezeigt, eingebettete Skripte werden dabei vom Browser-Kern nicht ausgeführt.
 
 ## Selbst kompilieren (Rust)
 
@@ -126,4 +145,5 @@ Das fertige Bundle liegt unter `src-tauri/target/release/bundle/macos/Hintergrun
 
 - Benutzereinstellungen: `%APPDATA%\HintergrundMaker\settings.json` (macOS: `~/Library/Application Support/HintergrundMaker/settings.json`)
 - KI-Modell für „Logos und Text entfernen“: `%APPDATA%\HintergrundMaker\models\` (macOS: `~/Library/Application Support/HintergrundMaker/models/`)
+- Logo-Bibliothek für „Platzieren“: `%APPDATA%\HintergrundMaker\logos\` (macOS: `~/Library/Application Support/HintergrundMaker/logos/`)
 - Letztes ATEM-Protokoll (bei Bedarf zur Diagnose): `%APPDATA%\HintergrundMaker\atem_last.log` (macOS: `~/Library/Application Support/HintergrundMaker/atem_last.log`)

@@ -2,9 +2,11 @@
 
 mod atem;
 mod export;
+mod fonts;
 mod imaging;
 mod inpaint;
 mod library;
+mod logos;
 mod models;
 mod settings;
 
@@ -32,10 +34,19 @@ struct ActiveImage {
     load_id: u64,
     /// Bereinigte Fassung ("Logos und Text entfernen"), Grundlage für den Key
     cleaned: Option<CleanedImage>,
+    /// Platzierte Logos und Texte ("Platzieren"), nur für Main
+    overlay: Option<MainOverlay>,
 }
 
 struct CleanedImage {
     image: DynamicImage,
+    preview_png: Vec<u8>,
+}
+
+/// Transparente Ebene in Originalgröße mit allen platzierten Logos und Texten.
+struct MainOverlay {
+    image: image::RgbaImage,
+    /// Vorschau von Main (Original + Ebene)
     preview_png: Vec<u8>,
 }
 
@@ -76,6 +87,8 @@ struct AppState {
     models_dir: PathBuf,
     inpaint_engine: Mutex<Option<Arc<inpaint::model::LamaEngine>>>,
     inpaint_busy: AtomicBool,
+    logos_dir: PathBuf,
+    font_families: Mutex<Option<Vec<String>>>,
 }
 
 impl AppState {
@@ -97,6 +110,8 @@ impl AppState {
             models_dir: inpaint::model::default_models_dir(),
             inpaint_engine: Mutex::new(None),
             inpaint_busy: AtomicBool::new(false),
+            logos_dir: logos::default_logos_dir(),
+            font_families: Mutex::new(None),
         }
     }
 
@@ -121,6 +136,7 @@ impl AppState {
                 static_label: st.label.clone(),
                 has_image: true,
                 has_cleaned: false,
+                has_overlay: false,
             };
         }
 
@@ -134,6 +150,7 @@ impl AppState {
                 static_label: String::new(),
                 has_image: true,
                 has_cleaned: img.cleaned.is_some(),
+                has_overlay: img.overlay.is_some(),
             }
         } else {
             LiveSyncPayload {
@@ -145,6 +162,7 @@ impl AppState {
                 static_label: String::new(),
                 has_image: false,
                 has_cleaned: false,
+                has_overlay: false,
             }
         }
     }
@@ -286,6 +304,7 @@ async fn load_image_file(
             version,
             load_id: version,
             cleaned: None,
+            overlay: None,
         });
         if reset_darkness {
             let def = state.settings.lock().unwrap().default_darkness_percent;
@@ -344,6 +363,7 @@ async fn load_image_bytes(
             version,
             load_id: version,
             cleaned: None,
+            overlay: None,
         });
         let def = state.settings.lock().unwrap().default_darkness_percent;
         *state.darkness_percent.lock().unwrap() = def;
@@ -410,6 +430,18 @@ fn get_current_image_bytes(state: State<'_, AppState>) -> Result<IpcResponse, St
     let guard = state.active_image.lock().unwrap();
     let active = guard.as_ref().ok_or_else(|| "Kein Bild geladen.".to_string())?;
     Ok(IpcResponse::new(active.preview_bytes.clone()))
+}
+
+/// Vorschau von Main: Original mit platzierten Logos und Texten, sonst das Original.
+#[tauri::command]
+fn get_main_image_bytes(state: State<'_, AppState>) -> Result<IpcResponse, String> {
+    let guard = state.active_image.lock().unwrap();
+    let active = guard.as_ref().ok_or_else(|| "Kein Bild geladen.".to_string())?;
+    let bytes = match &active.overlay {
+        Some(o) => o.preview_png.clone(),
+        None => active.preview_bytes.clone(),
+    };
+    Ok(IpcResponse::new(bytes))
 }
 
 /// Grundlage der Key-Vorschau: bereinigtes Bild, falls vorhanden, sonst das Original.
@@ -484,7 +516,7 @@ async fn execute_export(
 ) -> Result<ExportOutcome, String> {
     let cfg = state.settings.lock().unwrap().clone();
 
-    let (source_path, source_img, cleaned_img, had_exif) = {
+    let (source_path, source_img, cleaned_img, overlay_img, had_exif) = {
         let guard = state.active_image.lock().unwrap();
         let Some(active) = guard.as_ref() else {
             return Ok(ExportOutcome {
@@ -504,6 +536,7 @@ async fn execute_export(
             active.file_path.clone(),
             active.image.clone(),
             active.cleaned.as_ref().map(|c| c.image.clone()),
+            active.overlay.as_ref().map(|o| o.image.clone()),
             active.had_exif_orientation,
         )
     };
@@ -519,11 +552,22 @@ async fn execute_export(
 
     let plan_for_io = plan.clone();
     let cfg_for_io = cfg.clone();
-    let main_for_atem = source_img.clone();
+    let main_img = match overlay_img {
+        Some(ov) => {
+            let src = source_img.clone();
+            let composed = tokio::task::spawn_blocking(move || imaging::composite_over(&src.to_rgba8(), &ov))
+                .await
+                .map_err(|e| format!("Export-Fehler: {e}"))?;
+            Some(DynamicImage::ImageRgba8(composed))
+        }
+        None => None,
+    };
+    let main_for_atem = main_img.clone().unwrap_or_else(|| source_img.clone());
     let key_img_result = tokio::task::spawn_blocking(move || {
         export::export_pair(
             source_path.as_deref(),
             &source_img,
+            main_img.as_ref(),
             cleaned_img.as_ref(),
             had_exif,
             darkness_percent,
@@ -977,6 +1021,170 @@ fn inpaint_release(state: State<'_, AppState>) {
     }
 }
 
+// ==================== PLATZIEREN (LOGOS UND TEXTE AUF MAIN) ====================
+
+/// Übernimmt die im Frontend gerenderte Ebene (PNG in Originalgröße, transparent) für Main.
+/// Erwartet die PNG-Bytes als rohen Request-Body.
+#[tauri::command]
+async fn overlay_apply(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<u64, String> {
+    let png = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        _ => return Err("place.err.payload".to_string()),
+    };
+    let (load_id, base) = {
+        let guard = state.active_image.lock().unwrap();
+        let active = guard.as_ref().ok_or_else(|| "place.err.noImage".to_string())?;
+        (active.load_id, active.image.to_rgba8())
+    };
+    let (overlay, preview_png) = tokio::task::spawn_blocking(move || {
+        let overlay = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+            .map_err(|e| format!("place.err.render|{e}"))?
+            .to_rgba8();
+        if overlay.dimensions() != base.dimensions() {
+            return Err("place.err.render|Größe".to_string());
+        }
+        let composed = imaging::composite_over(&base, &overlay);
+        let preview = imaging::encode_preview_png(&composed)?;
+        Ok::<_, String>((overlay, preview))
+    })
+    .await
+    .map_err(|e| format!("place.err.render|{e}"))??;
+
+    let version = state.next_version();
+    {
+        let mut guard = state.active_image.lock().unwrap();
+        let active = guard
+            .as_mut()
+            .filter(|a| a.load_id == load_id)
+            .ok_or_else(|| "place.err.imageChanged".to_string())?;
+        active.overlay = Some(MainOverlay { image: overlay, preview_png });
+        active.version = version;
+    }
+    let _ = app.emit("live-sync", state.current_live_payload());
+    Ok(version)
+}
+
+/// Entfernt alle platzierten Logos und Texte: Main ist wieder das Original.
+#[tauri::command]
+fn overlay_clear(app: AppHandle, state: State<'_, AppState>) {
+    let changed = {
+        let mut guard = state.active_image.lock().unwrap();
+        match guard.as_mut() {
+            Some(active) if active.overlay.is_some() => {
+                active.overlay = None;
+                active.version = state.next_version();
+                true
+            }
+            _ => false,
+        }
+    };
+    if changed {
+        let _ = app.emit("live-sync", state.current_live_payload());
+    }
+}
+
+#[tauri::command]
+async fn logos_list(state: State<'_, AppState>) -> Result<Vec<logos::LogoAsset>, String> {
+    let dir = state.logos_dir.clone();
+    tokio::task::spawn_blocking(move || logos::list_logos(&dir))
+        .await
+        .map_err(|e| format!("logos.err.io|{e}"))
+}
+
+#[tauri::command]
+async fn logos_get_bytes(state: State<'_, AppState>, id: String) -> Result<IpcResponse, String> {
+    let dir = state.logos_dir.clone();
+    let bytes = tokio::task::spawn_blocking(move || logos::read_logo(&dir, &id))
+        .await
+        .map_err(|e| format!("logos.err.io|{e}"))??;
+    Ok(IpcResponse::new(bytes))
+}
+
+/// Importiert Bilddateien und ZIP-Archive (z. B. per Drag & Drop).
+#[tauri::command]
+async fn logos_import_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<logos::LogoImportReport, String> {
+    let dir = state.logos_dir.clone();
+    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    tokio::task::spawn_blocking(move || logos::import_paths(&dir, &paths))
+        .await
+        .map_err(|e| format!("logos.err.io|{e}"))?
+}
+
+/// Dateiauswahl für Bilder und ZIP-Archive, danach Import.
+#[tauri::command]
+async fn logos_pick_and_import(state: State<'_, AppState>) -> Result<Option<logos::LogoImportReport>, String> {
+    let lang = state.settings.lock().unwrap().language;
+    let (title, filter_name) = match lang {
+        AppLanguage::De => ("Logos und Bilder hinzufügen", "Bilder und ZIP"),
+        AppLanguage::En => ("Add logos and images", "Images and ZIP"),
+        AppLanguage::No => ("Legg til logoer og bilder", "Bilder og ZIP"),
+    };
+    let files = rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .add_filter(filter_name, &["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "zip"])
+        .pick_files()
+        .await;
+    let Some(files) = files else { return Ok(None) };
+    let paths: Vec<String> = files.iter().map(|f| f.path().to_string_lossy().to_string()).collect();
+    logos_import_paths(state, paths).await.map(Some)
+}
+
+/// Speichert die ganze Bibliothek als ZIP (zum Teilen). Gibt den Zielpfad zurück.
+#[tauri::command]
+async fn logos_export_zip(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let lang = state.settings.lock().unwrap().language;
+    let (title, file_name) = match lang {
+        AppLanguage::De => ("Bibliothek exportieren", "Logos-HintergrundMaker.zip"),
+        AppLanguage::En => ("Export library", "Logos-HintergrundMaker.zip"),
+        AppLanguage::No => ("Eksporter bibliotek", "Logoer-HintergrundMaker.zip"),
+    };
+    let target = rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .set_file_name(file_name)
+        .add_filter("ZIP", &["zip"])
+        .save_file()
+        .await;
+    let Some(target) = target else { return Ok(None) };
+    let mut path = target.path().to_path_buf();
+    if path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() != Some("zip") {
+        path.set_extension("zip");
+    }
+    let dir = state.logos_dir.clone();
+    let out = path.clone();
+    tokio::task::spawn_blocking(move || logos::export_zip(&dir, &out))
+        .await
+        .map_err(|e| format!("logos.err.io|{e}"))??;
+    Ok(Some(path.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
+fn logos_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    logos::delete_logo(&state.logos_dir, &id)
+}
+
+#[tauri::command]
+fn logos_dir(state: State<'_, AppState>) -> String {
+    let _ = std::fs::create_dir_all(&state.logos_dir);
+    state.logos_dir.to_string_lossy().to_string()
+}
+
+/// Lokal installierte Schriftfamilien (einmal pro Sitzung eingelesen).
+#[tauri::command]
+async fn list_font_families(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    if let Some(list) = state.font_families.lock().unwrap().clone() {
+        return Ok(list);
+    }
+    let list = tokio::task::spawn_blocking(fonts::list_system_font_families)
+        .await
+        .map_err(|e| format!("Schriften: {e}"))?;
+    *state.font_families.lock().unwrap() = Some(list.clone());
+    Ok(list)
+}
+
 // ==================== ATEM COMMANDS ====================
 
 #[tauri::command]
@@ -1023,6 +1231,7 @@ fn main() {
             load_clipboard_image,
             get_current_image_bytes,
             get_key_image_bytes,
+            get_main_image_bytes,
             get_popup_image_bytes,
             update_live_state,
             get_live_state,
@@ -1044,7 +1253,17 @@ fn main() {
             inpaint_download_model,
             inpaint_apply,
             inpaint_reset,
-            inpaint_release
+            inpaint_release,
+            overlay_apply,
+            overlay_clear,
+            logos_list,
+            logos_get_bytes,
+            logos_import_paths,
+            logos_pick_and_import,
+            logos_export_zip,
+            logos_delete,
+            logos_dir,
+            list_font_families
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten von HintergrundMaker");
@@ -1125,7 +1344,7 @@ mod tests {
         cfg_sub.folder_structure = FolderStructureMode::SubfolderPerBackground;
         cfg_sub.export_format = ExportImageFormat::KeepOriginal;
         let plan_sub = export::build_export_plan("Sonntag_Blau", Some("png"), &cfg_sub);
-        export::export_pair(Some(&src_path), &src, None, false, 50, &plan_sub, &cfg_sub).unwrap();
+        export::export_pair(Some(&src_path), &src, None, None, false, 50, &plan_sub, &cfg_sub).unwrap();
         assert_eq!(std::fs::read(&plan_sub.main_file_path).unwrap(), orig_bytes);
 
         let key_loaded = imaging::load_full_resolution(Path::new(&plan_sub.key_file_path)).unwrap();
@@ -1142,14 +1361,14 @@ mod tests {
         cfg_flat.folder_structure = FolderStructureMode::FlatInOutputFolder;
         let plan_flat = export::build_export_plan("", Some("png"), &cfg_flat);
         assert_eq!(plan_flat.base_name, "001");
-        export::export_pair(Some(&src_path), &src, None, false, 60, &plan_flat, &cfg_flat).unwrap();
+        export::export_pair(Some(&src_path), &src, None, None, false, 60, &plan_flat, &cfg_flat).unwrap();
 
         // 3. Separate Main/Key folders
         let mut cfg_split = cfg_sub.clone();
         cfg_split.folder_structure = FolderStructureMode::SeparateMainAndKeyFolders;
         cfg_split.export_format = ExportImageFormat::Jpeg;
         let plan_split = export::build_export_plan("Worship", Some("png"), &cfg_split);
-        export::export_pair(Some(&src_path), &src, None, false, 40, &plan_split, &cfg_split).unwrap();
+        export::export_pair(Some(&src_path), &src, None, None, false, 40, &plan_split, &cfg_split).unwrap();
 
         let items = library::scan_library(&out_dir);
         assert_eq!(items.len(), 3);
@@ -1183,13 +1402,44 @@ mod tests {
         let mut cfg = AppSettings::default();
         cfg.output_directory = tmp.join("Out").to_string_lossy().to_string();
         let plan = export::build_export_plan("Bereinigt", Some("png"), &cfg);
-        let key = export::export_pair(Some(&src_path), &src, Some(&cleaned), false, 50, &plan, &cfg).unwrap();
+        let key = export::export_pair(Some(&src_path), &src, None, Some(&cleaned), false, 50, &plan, &cfg).unwrap();
 
         // Main: unverändertes Original (1:1-Kopie), Key: abgedunkeltes bereinigtes Bild
         assert_eq!(std::fs::read(&plan.main_file_path).unwrap(), orig_bytes);
         assert_eq!(key.to_rgba8().get_pixel(0, 0).0, [50, 60, 70, 255]);
         let key_loaded = imaging::load_full_resolution(Path::new(&plan.key_file_path)).unwrap();
         assert_eq!(key_loaded.image.to_rgba8().get_pixel(5, 5).0, [50, 60, 70, 255]);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_export_with_overlay_changes_only_main() {
+        let tmp = std::env::temp_dir().join(format!("hgm_rust_overlay_{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let src_path = tmp.join("bild.png");
+        let src = solid_img(32, 18, [200, 200, 200, 255]);
+        imaging::save_image_atomic(&src, &src_path, 95).unwrap();
+
+        // Logo: weißes Quadrat oben links, Rest transparent
+        let mut overlay = RgbaImage::new(32, 18);
+        for y in 0..4 {
+            for x in 0..4 {
+                overlay.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        let main = DynamicImage::ImageRgba8(imaging::composite_over(&src.to_rgba8(), &overlay));
+
+        let mut cfg = AppSettings::default();
+        cfg.output_directory = tmp.join("Out").to_string_lossy().to_string();
+        let plan = export::build_export_plan("Logo", Some("png"), &cfg);
+        let key = export::export_pair(Some(&src_path), &src, Some(&main), None, false, 50, &plan, &cfg).unwrap();
+
+        let main_loaded = imaging::load_full_resolution(Path::new(&plan.main_file_path)).unwrap().image.to_rgba8();
+        assert_eq!(main_loaded.get_pixel(1, 1).0, [255, 255, 255, 255]);
+        assert_eq!(main_loaded.get_pixel(20, 10).0, [200, 200, 200, 255]);
+        // Key bleibt ohne Logo
+        assert_eq!(key.to_rgba8().get_pixel(1, 1).0, [100, 100, 100, 255]);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

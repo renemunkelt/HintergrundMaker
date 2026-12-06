@@ -30,6 +30,9 @@ tract-onnx = { version = "0.23", default-features = false }
 tract-linalg = { version = "0.23", features = ["multithread-mm"] }
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
 sha2 = "0.10"
+# "Platzieren": Logo-Bibliothek als ZIP teilen (nur Deflate) und lokale Schriftarten auflisten
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 arboard = { version = "3", default-features = false, features = ["image-data"] }
