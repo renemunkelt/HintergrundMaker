@@ -33,7 +33,7 @@ Auf **Weitere Informationen** klicken, dann **Trotzdem ausführen**.
 
 ## Windows: Direkt starten (Standalone-EXE)
 
-Einfach **`HintergrundMaker.exe`** (nur ~4,4 MB) doppelklicken — fertig.
+Einfach **`HintergrundMaker.exe`** (~17 MB, inklusive der KI-Laufzeit für „Logos und Text entfernen“; das Modell selbst wird erst bei Bedarf geladen) doppelklicken — fertig.
 
 - **Keine Installation nötig**, keine `.NET`-Runtime, keine VC++-Redistributable, keine Begleitdateien.
 - Kann direkt auf beliebige Windows-10/11-Rechner kopiert und weitergegeben werden (nutzt die integrierte Windows-WebView2-Engine).
