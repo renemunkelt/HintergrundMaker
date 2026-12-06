@@ -1279,12 +1279,16 @@ button, input, select {
   margin-top: 8px;
   max-height: 290px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 1px;
 }
 
+/* flex: none, sonst stauchen viele Schriften die Zeilen auf wenige Pixel zusammen */
 .font-item {
+  flex: none;
+  min-height: 31px;
   padding: 6px 9px;
   border-radius: 7px;
   font-size: 15px;

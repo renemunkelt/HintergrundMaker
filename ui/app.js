@@ -1460,6 +1460,13 @@
   }
 
   // ---------- Dock: Schrift, Farbe, Stil ----------
+  // Symbolschriften zeigen Buchstaben als Symbole: deren Namen in der normalen UI-Schrift anzeigen
+  const SYMBOL_FONT_RE = /wingdings|webdings|^symbol$|marlett|mdl2|fluent icons|bookshelf symbol|mt extra|ms reference specialty|dingbats|^ornaments/i;
+
+  function fontPreviewFamily(name) {
+    return SYMBOL_FONT_RE.test(name) ? "" : `"${name}", sans-serif`;
+  }
+
   function closePopovers() {
     $("placeFontPopover").classList.add("hidden");
     $("placeColorPopover").classList.add("hidden");
@@ -1471,7 +1478,7 @@
     const list = $("placeFontList");
     const q = $("placeFontSearch").value.trim().toLowerCase();
     const current = selectedLayer()?.font;
-    const fonts = (state.place.fonts || []).filter((f) => !q || f.toLowerCase().includes(q)).slice(0, 400);
+    const fonts = (state.place.fonts || []).filter((f) => !q || f.toLowerCase().includes(q)).slice(0, 800);
     list.innerHTML = "";
     if (!fonts.length) {
       list.innerHTML = `<div class="font-empty">${escapeHtml(t("place.fontNone"))}</div>`;
@@ -1482,7 +1489,7 @@
       item.className = "font-item";
       item.classList.toggle("active", name === current);
       item.classList.toggle("focused", i === state.place.fontFocus);
-      item.style.fontFamily = `"${name}", sans-serif`;
+      item.style.fontFamily = fontPreviewFamily(name);
       item.textContent = name;
       item.title = name;
       item.addEventListener("click", () => pickFont(name));
@@ -1672,7 +1679,7 @@
 
     if (isText) {
       $("placeFontName").textContent = l.font;
-      $("placeFontName").style.fontFamily = `"${l.font}", sans-serif`;
+      $("placeFontName").style.fontFamily = fontPreviewFamily(l.font);
       $("placeTextSize").value = String(Math.round(l.size * 200) / 2);
       updateSliderFill($("placeTextSize"));
       $("placeColorSwatch").style.background = l.color;
