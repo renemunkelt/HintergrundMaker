@@ -22,7 +22,19 @@
     confirmResolve: null,
     settingsDraftTheme: "Light",
     settingsDraftLanguage: "de",
-    settingsDetectedDevice: ""
+    settingsDetectedDevice: "",
+    keyBlobUrl: null,
+    clean: {
+      active: false,
+      tool: "brush",
+      sizePx: 36,
+      strokes: [],
+      drawing: null,
+      view: "cleaned",
+      hasCleaned: false,
+      busy: false,
+      redrawPending: false
+    }
   };
 
   const $ = (id) => document.getElementById(id);
@@ -46,6 +58,8 @@
     $("themeToggleBtn").title = isDark ? t("theme.toLight") : t("theme.toDark");
     updateSliderFill($("darknessSlider"));
     updateSliderFill($("settingsDarknessSlider"));
+    updateSliderFill($("cleanSizeSlider"));
+    if (state.clean.active) redrawMask();
   }
 
   function applyLanguageDom(lang) {
@@ -125,7 +139,10 @@
     if (!isEditor) {
       refreshLibrary();
     } else {
-      requestAnimationFrame(fitStageWrappers);
+      requestAnimationFrame(() => {
+        fitStageWrappers();
+        fitCleanStage();
+      });
     }
   }
 
@@ -196,6 +213,17 @@
     state.hasImage = true;
     state.imageMeta = meta;
 
+    if (state.clean.active) {
+      closeCleanMode(true);
+    }
+    if (state.keyBlobUrl) {
+      URL.revokeObjectURL(state.keyBlobUrl);
+      state.keyBlobUrl = null;
+    }
+    state.clean.hasCleaned = false;
+    state.clean.strokes = [];
+    $("keyCleanedBadge").classList.add("hidden");
+
     $("origPreviewImg").src = nextUrl;
     $("keyPreviewImg").src = nextUrl;
     $("imageMetaSummary").textContent = meta.metaSummary;
@@ -227,6 +255,399 @@
     if (selected) {
       await loadImageFromPath(selected, true);
     }
+  }
+
+  // ==================== BEREINIGEN-MODUS (LOGOS UND TEXT ENTFERNEN) ====================
+  function translateInpaintError(err) {
+    const msg = String(err);
+    if (!msg.startsWith("inpaint.err.")) return msg;
+    const [key, ...rest] = msg.split("|");
+    return t(key, { detail: rest.join("|") });
+  }
+
+  function keyBaseUrl() {
+    return state.keyBlobUrl || state.currentBlobUrl;
+  }
+
+  // Lädt die Grundlage des Keys (bereinigt oder Original) neu in Editor und Bereinigen-Ansicht.
+  async function refreshKeyImage() {
+    const status = await invoke("inpaint_status");
+    state.clean.hasCleaned = Boolean(status.hasCleaned);
+    const previous = state.keyBlobUrl;
+    state.keyBlobUrl = null;
+    if (state.clean.hasCleaned) {
+      const bytes = await invoke("get_key_image_bytes");
+      state.keyBlobUrl = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+    }
+    $("keyPreviewImg").src = keyBaseUrl();
+    $("keyCleanedBadge").classList.toggle("hidden", !state.clean.hasCleaned);
+    if (state.clean.active) {
+      showCleanView(state.clean.view);
+    }
+    if (previous) {
+      setTimeout(() => URL.revokeObjectURL(previous), 1000);
+    }
+    updateCleanUi();
+  }
+
+  function hasPaintStroke() {
+    return state.clean.strokes.some((s) => !s.erase);
+  }
+
+  function updateCleanUi() {
+    const c = state.clean;
+    const painting = c.view === "cleaned" && !c.busy;
+    $("cleanToolBrush").classList.toggle("active", c.tool === "brush");
+    $("cleanToolEraser").classList.toggle("active", c.tool === "eraser");
+    $("cleanSizeSlider").value = String(c.sizePx);
+    updateSliderFill($("cleanSizeSlider"));
+    $("cleanSizeText").textContent = String(c.sizePx);
+    $("cleanUndoBtn").disabled = c.busy || c.strokes.length === 0;
+    $("cleanClearBtn").disabled = c.busy || c.strokes.length === 0;
+    $("cleanApplyBtn").disabled = c.busy || !hasPaintStroke();
+    $("cleanResetBtn").disabled = c.busy || !c.hasCleaned;
+    $("cleanCompareGroup").classList.toggle("disabled", c.busy || !c.hasCleaned);
+    $("cleanViewOriginal").classList.toggle("active", c.view === "original");
+    $("cleanViewCleaned").classList.toggle("active", c.view === "cleaned");
+    $("cleanStateBadge").classList.toggle("hidden", !c.hasCleaned);
+    $("cleanCloseBtn").disabled = c.busy;
+    $("cleanMaskCanvas").classList.toggle("hidden", c.view !== "cleaned");
+    $("cleanWrap").classList.toggle("painting", painting);
+    $("cleanBrushCursor").classList.toggle("eraser", c.tool === "eraser");
+    if (!painting) {
+      $("cleanBrushCursor").classList.add("hidden");
+    }
+  }
+
+  function showCleanView(view) {
+    state.clean.view = state.clean.hasCleaned ? view : "cleaned";
+    $("cleanBaseImg").src = state.clean.view === "original" ? state.currentBlobUrl : keyBaseUrl();
+    updateCleanUi();
+  }
+
+  function fitCleanStage() {
+    if (!state.clean.active || !state.imageMeta) return;
+    const wrap = $("cleanWrap");
+    const frame = $("cleanFrame");
+    const cs = getComputedStyle(frame);
+    const cw = frame.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const ch = frame.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    if (cw <= 0 || ch <= 0) return;
+    const scale = Math.min(cw / state.imageMeta.width, ch / state.imageMeta.height);
+    const w = Math.max(1, Math.floor(state.imageMeta.width * scale));
+    const h = Math.max(1, Math.floor(state.imageMeta.height * scale));
+    wrap.style.width = `${w}px`;
+    wrap.style.height = `${h}px`;
+    const dpr = window.devicePixelRatio || 1;
+    const canvas = $("cleanMaskCanvas");
+    canvas.width = Math.max(1, Math.round(w * dpr));
+    canvas.height = Math.max(1, Math.round(h * dpr));
+    redrawMask();
+  }
+
+  function drawStrokes(ctx, strokes, scale, color) {
+    for (const s of strokes) {
+      ctx.save();
+      ctx.globalCompositeOperation = s.erase ? "destination-out" : "source-over";
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.lineWidth = s.size * scale;
+      ctx.beginPath();
+      if (s.pts.length === 1) {
+        ctx.arc(s.pts[0][0] * scale, s.pts[0][1] * scale, (s.size * scale) / 2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.moveTo(s.pts[0][0] * scale, s.pts[0][1] * scale);
+        for (let i = 1; i < s.pts.length; i++) {
+          ctx.lineTo(s.pts[i][0] * scale, s.pts[i][1] * scale);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  function redrawMask() {
+    const canvas = $("cleanMaskCanvas");
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!state.imageMeta) return;
+    const color = getComputedStyle(document.documentElement).getPropertyValue("--mask-color").trim() || "#ff2d55";
+    drawStrokes(ctx, state.clean.strokes, canvas.width / state.imageMeta.width, color);
+  }
+
+  function scheduleMaskRedraw() {
+    if (state.clean.redrawPending) return;
+    state.clean.redrawPending = true;
+    requestAnimationFrame(() => {
+      state.clean.redrawPending = false;
+      redrawMask();
+    });
+  }
+
+  // Maske in voller Bildauflösung als PNG (weiß auf transparent) für das Backend
+  function renderMaskPng() {
+    const { width, height } = state.imageMeta;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    drawStrokes(canvas.getContext("2d"), state.clean.strokes, 1, "#ffffff");
+    return new Promise((resolve, reject) => {
+      canvas.toBlob(async (blob) => {
+        if (!blob) {
+          reject(new Error("inpaint.err.mask|canvas"));
+          return;
+        }
+        resolve(new Uint8Array(await blob.arrayBuffer()));
+      }, "image/png");
+    });
+  }
+
+  function pointerToImage(e) {
+    const rect = $("cleanWrap").getBoundingClientRect();
+    const sx = state.imageMeta.width / rect.width;
+    return {
+      x: (e.clientX - rect.left) * sx,
+      y: (e.clientY - rect.top) * sx,
+      localX: e.clientX - rect.left,
+      localY: e.clientY - rect.top,
+      scale: sx
+    };
+  }
+
+  function updateBrushCursor(e) {
+    const cursor = $("cleanBrushCursor");
+    const c = state.clean;
+    if (c.view !== "cleaned" || c.busy) {
+      cursor.classList.add("hidden");
+      return;
+    }
+    const p = pointerToImage(e);
+    cursor.style.width = `${c.sizePx}px`;
+    cursor.style.height = `${c.sizePx}px`;
+    cursor.style.left = `${p.localX}px`;
+    cursor.style.top = `${p.localY}px`;
+    cursor.classList.remove("hidden");
+  }
+
+  function setBrushSize(px) {
+    state.clean.sizePx = Math.max(4, Math.min(160, Math.round(px)));
+    updateCleanUi();
+    const cursor = $("cleanBrushCursor");
+    cursor.style.width = `${state.clean.sizePx}px`;
+    cursor.style.height = `${state.clean.sizePx}px`;
+  }
+
+  function setCleanBusy(busy) {
+    state.clean.busy = busy;
+    $("cleanBusyOverlay").classList.toggle("hidden", !busy);
+    if (busy) {
+      state.clean.drawing = null;
+    }
+    updateCleanUi();
+  }
+
+  function showCleanProgress(text, sub = "", fraction = null) {
+    $("cleanBusyText").textContent = text;
+    $("cleanBusySub").textContent = sub;
+    const bar = $("cleanBusyBar");
+    bar.classList.toggle("indeterminate", fraction === null);
+    bar.style.width = fraction === null ? "" : `${Math.round(Math.max(0, Math.min(1, fraction)) * 100)}%`;
+  }
+
+  function formatMb(bytes) {
+    return (bytes / 1e6).toLocaleString(I18N.getLocale(state.language), {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1
+    });
+  }
+
+  function onInpaintProgress(p) {
+    if (!p || !state.clean.busy) return;
+    if (p.stage === "download") {
+      showCleanProgress(
+        t("clean.progressDownload"),
+        t("clean.progressDownloadSub", { done: formatMb(p.done), total: formatMb(p.total) }),
+        p.total > 0 ? p.done / p.total : null
+      );
+    } else if (p.stage === "load") {
+      showCleanProgress(t("clean.progressLoad"), t("clean.progressLoadSub"), null);
+    } else if (p.stage === "run") {
+      showCleanProgress(
+        t("clean.progressRun"),
+        p.total > 1 ? t("clean.progressRunSub", { current: p.done + 1, total: p.total }) : "",
+        null
+      );
+    }
+  }
+
+  async function openCleanMode() {
+    if (!state.hasImage || state.clean.active) return;
+    state.clean.active = true;
+    state.clean.strokes = [];
+    state.clean.drawing = null;
+    $("activeEditorState").classList.add("hidden");
+    $("cleanModeState").classList.remove("hidden");
+    showCleanView("cleaned");
+    requestAnimationFrame(fitCleanStage);
+  }
+
+  // force: auch während einer laufenden Berechnung schließen (neues Bild geladen)
+  function closeCleanMode(force = false) {
+    if (!state.clean.active || (state.clean.busy && !force)) return;
+    if (state.clean.busy) setCleanBusy(false);
+    state.clean.active = false;
+    state.clean.strokes = [];
+    state.clean.drawing = null;
+    $("cleanModeState").classList.add("hidden");
+    $("activeEditorState").classList.remove("hidden");
+    invoke("inpaint_release").catch(() => {});
+    requestAnimationFrame(fitStageWrappers);
+  }
+
+  async function runCleanApply() {
+    const c = state.clean;
+    if (!c.active || c.busy || !hasPaintStroke()) return;
+    setCleanBusy(true);
+    showCleanProgress(t("clean.progressRun"), "", null);
+    try {
+      const status = await invoke("inpaint_status");
+      if (!status.modelInstalled) {
+        setCleanBusy(false);
+        const ok = await openConfirmDialog({
+          title: t("clean.downloadTitle"),
+          message: t("clean.downloadMsg", { size: Math.round(status.modelSizeBytes / 1e6) }),
+          confirmLabel: t("clean.downloadOk"),
+          isDestructive: false
+        });
+        if (!ok) return;
+        setCleanBusy(true);
+        showCleanProgress(t("clean.progressDownload"), "", 0);
+        await invoke("inpaint_download_model");
+      }
+      showCleanProgress(t("clean.progressRun"), "", null);
+      const mask = await renderMaskPng();
+      await invoke("inpaint_apply", { maskPng: Array.from(mask) });
+      c.strokes = [];
+      c.view = "cleaned";
+      c.hasCleaned = true;
+      setCleanBusy(false);
+      await refreshKeyImage();
+      redrawMask();
+      showToast(t("clean.appliedToast"));
+    } catch (err) {
+      setCleanBusy(false);
+      showToast(translateInpaintError(err && err.message ? err.message : err), null, true);
+    } finally {
+      if (c.busy) setCleanBusy(false);
+      updateCleanUi();
+    }
+  }
+
+  async function resetCleaning() {
+    if (state.clean.busy || !state.clean.hasCleaned) return;
+    const ok = await openConfirmDialog({
+      title: t("clean.resetConfirmTitle"),
+      message: t("clean.resetConfirmMsg"),
+      confirmLabel: t("clean.resetConfirmOk"),
+      isDestructive: true
+    });
+    if (!ok) return;
+    try {
+      await invoke("inpaint_reset");
+      state.clean.view = "cleaned";
+      await refreshKeyImage();
+      showToast(t("clean.resetToast"));
+    } catch (err) {
+      showToast(translateInpaintError(err), null, true);
+    }
+  }
+
+  function undoStroke() {
+    if (state.clean.busy || state.clean.strokes.length === 0) return;
+    state.clean.strokes.pop();
+    redrawMask();
+    updateCleanUi();
+  }
+
+  function bindCleanEvents() {
+    $("cleanModeBtn").addEventListener("click", openCleanMode);
+    $("cleanCloseBtn").addEventListener("click", () => closeCleanMode());
+    $("cleanToolBrush").addEventListener("click", () => { state.clean.tool = "brush"; updateCleanUi(); });
+    $("cleanToolEraser").addEventListener("click", () => { state.clean.tool = "eraser"; updateCleanUi(); });
+    $("cleanSizeSlider").addEventListener("input", (e) => setBrushSize(Number(e.target.value)));
+    $("cleanSizeSlider").addEventListener("wheel", (e) => {
+      e.preventDefault();
+      setBrushSize(state.clean.sizePx + (e.deltaY < 0 ? 2 : -2));
+    }, { passive: false });
+    $("cleanUndoBtn").addEventListener("click", undoStroke);
+    $("cleanClearBtn").addEventListener("click", () => {
+      if (state.clean.busy) return;
+      state.clean.strokes = [];
+      redrawMask();
+      updateCleanUi();
+    });
+    $("cleanViewOriginal").addEventListener("click", () => showCleanView("original"));
+    $("cleanViewCleaned").addEventListener("click", () => showCleanView("cleaned"));
+    $("cleanResetBtn").addEventListener("click", resetCleaning);
+    $("cleanApplyBtn").addEventListener("click", runCleanApply);
+
+    const wrap = $("cleanWrap");
+    wrap.addEventListener("pointerdown", (e) => {
+      const c = state.clean;
+      if (e.button !== 0 || c.busy || c.view !== "cleaned" || !state.imageMeta) return;
+      e.preventDefault();
+      wrap.setPointerCapture(e.pointerId);
+      const p = pointerToImage(e);
+      c.drawing = { erase: c.tool === "eraser", size: c.sizePx * p.scale, pts: [[p.x, p.y]] };
+      c.strokes.push(c.drawing);
+      scheduleMaskRedraw();
+      updateCleanUi();
+    });
+    wrap.addEventListener("pointermove", (e) => {
+      updateBrushCursor(e);
+      const d = state.clean.drawing;
+      if (!d) return;
+      const p = pointerToImage(e);
+      const last = d.pts[d.pts.length - 1];
+      if (Math.hypot(p.x - last[0], p.y - last[1]) >= Math.max(1, d.size / 8)) {
+        d.pts.push([p.x, p.y]);
+        scheduleMaskRedraw();
+      }
+    });
+    const endStroke = () => {
+      if (state.clean.drawing) {
+        state.clean.drawing = null;
+        updateCleanUi();
+      }
+    };
+    wrap.addEventListener("pointerup", endStroke);
+    wrap.addEventListener("pointercancel", endStroke);
+    wrap.addEventListener("pointerleave", () => $("cleanBrushCursor").classList.add("hidden"));
+  }
+
+  // Tastenkürzel im Bereinigen-Modus. Gibt true zurück, wenn die Taste verarbeitet wurde.
+  function handleCleanKeydown(e) {
+    if (!state.clean.active || state.activeTab !== "editor") return false;
+    if (document.activeElement && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)
+      && document.activeElement.type !== "range") return false;
+    const primaryMod = I18N.IS_MAC ? e.metaKey : e.ctrlKey;
+    const k = e.key.toLowerCase();
+    if (primaryMod && !e.altKey && k === "z") {
+      e.preventDefault();
+      undoStroke();
+      return true;
+    }
+    if (primaryMod || e.altKey) return false;
+    if (e.key === "Escape") { e.preventDefault(); closeCleanMode(); return true; }
+    if (e.key === "Enter") { e.preventDefault(); runCleanApply(); return true; }
+    if (k === "b") { state.clean.tool = "brush"; updateCleanUi(); return true; }
+    if (k === "e") { state.clean.tool = "eraser"; updateCleanUi(); return true; }
+    if (e.key === "[") { setBrushSize(state.clean.sizePx - 4); return true; }
+    if (e.key === "]") { setBrushSize(state.clean.sizePx + 4); return true; }
+    return false;
   }
 
   // ==================== EXPORT MODAL ====================
@@ -702,6 +1123,7 @@
     });
 
     $("exportBtn").addEventListener("click", openExportModal);
+    bindCleanEvents();
 
     // Toast actions
     $("toastExplorerBtn").addEventListener("click", () => {
@@ -867,6 +1289,8 @@
         if (!$("exportModal").classList.contains("hidden")) { closeExportModal(); return; }
         if (!$("settingsModal").classList.contains("hidden")) { closeSettingsModal(true); return; }
       }
+      const anyModalOpen = ["confirmModal", "exportModal", "settingsModal"].some((id) => !$(id).classList.contains("hidden"));
+      if (!anyModalOpen && handleCleanKeydown(e)) return;
       const primaryMod = I18N.IS_MAC ? e.metaKey : e.ctrlKey;
       if (primaryMod && !e.altKey) {
         const k = e.key.toLowerCase();
@@ -888,7 +1312,10 @@
     // Prevent accidental WebView navigation on HTML5 drag-drop
     window.addEventListener("dragover", (e) => e.preventDefault());
     window.addEventListener("drop", (e) => e.preventDefault());
-    window.addEventListener("resize", fitStageWrappers);
+    window.addEventListener("resize", () => {
+      fitStageWrappers();
+      fitCleanStage();
+    });
 
     // Clipboard Paste (Ctrl+V image) — unter macOS übernimmt pasteClipboardImageNative()
     window.addEventListener("paste", async (e) => {
@@ -962,6 +1389,8 @@
       $("livePopupIcon").classList.toggle("hidden", state.isLivePopupOpen);
     });
 
+    await listen("inpaint-progress", (event) => onInpaintProgress(event.payload));
+
     await listen("export-progress", (event) => {
       if (state.isExporting && typeof event.payload === "string") {
         $("exportBtnText").textContent = I18N.translateProgress(state.language, event.payload);
@@ -980,6 +1409,7 @@
     applyLanguageDom(state.settings.Language);
     syncDarknessUi(false);
     syncLyricsUi(false);
+    updateCleanUi();
     $("libraryPathLabel").textContent = state.settings.OutputDirectory;
 
     await bindTauriEvents();

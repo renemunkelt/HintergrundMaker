@@ -2,11 +2,16 @@ use crate::models::AppSettings;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub fn default_settings_path() -> PathBuf {
+/// `%APPDATA%\HintergrundMaker` bzw. `~/Library/Application Support/HintergrundMaker`
+pub fn app_data_dir() -> PathBuf {
     let base = dirs::config_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("HintergrundMaker").join("settings.json")
+    base.join("HintergrundMaker")
+}
+
+pub fn default_settings_path() -> PathBuf {
+    app_data_dir().join("settings.json")
 }
 
 pub fn load_settings(path: &Path) -> AppSettings {

@@ -95,6 +95,7 @@
                 <div class="stage-label-group">
                   <span class="stage-label" data-i18n="stage.key">KEY</span>
                   <span id="keyPercentBadge" class="stage-badge">50 %</span>
+                  <span id="keyCleanedBadge" class="stage-badge stage-badge-outline hidden" data-i18n="stage.cleaned" data-i18n-title="stage.cleanedTitle" title="Der Key basiert auf dem bereinigten Bild">Bereinigt</span>
                 </div>
                 <button id="lyricsToggleBtn" class="toggle-pill active" type="button" data-i18n-title="stage.lyricsTitle" title="Liedtext-Vorschau ein-/ausblenden (wird nicht exportiert)">
                   <span class="pill-dot"></span>
@@ -121,6 +122,14 @@
                   <polyline points="21 15 16 10 5 21" />
                 </svg>
                 <span data-i18n="dock.image">Bild</span>
+              </button>
+
+              <button id="cleanModeBtn" class="btn btn-ghost" type="button" data-i18n-title="dock.cleanTitle" title="Logos und Text für den Key entfernen">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M20 20H8l-4.3-4.3a1.5 1.5 0 0 1 0-2.1L13.6 3.7a1.5 1.5 0 0 1 2.1 0l4.6 4.6a1.5 1.5 0 0 1 0 2.1L11 20" />
+                  <line x1="7" y1="10.5" x2="13.5" y2="17" />
+                </svg>
+                <span class="dock-btn-label" data-i18n="dock.clean">Bereinigen</span>
               </button>
 
               <div class="dock-divider"></div>
@@ -166,6 +175,74 @@
                   <line x1="12" y1="15" x2="12" y2="3" />
                 </svg>
                 <span id="exportBtnText">Exportieren</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bereinigen-Modus: Logos und Text für den Key entfernen -->
+        <div id="cleanModeState" class="editor-active clean-mode hidden">
+          <div class="stage-header">
+            <div class="stage-label-group">
+              <span class="stage-label" data-i18n="clean.title">LOGOS UND TEXT ENTFERNEN</span>
+              <span id="cleanStateBadge" class="stage-badge stage-badge-outline hidden" data-i18n="stage.cleaned">Bereinigt</span>
+            </div>
+            <span class="stage-meta clean-hint" data-i18n="clean.hint">Logos oder Schrift großzügig übermalen, dann „Entfernen“. Gilt nur für den Key, Main bleibt das Original.</span>
+            <button id="cleanCloseBtn" class="btn btn-secondary clean-close-btn" type="button" data-i18n-title="clean.doneTitle" title="Zurück zum Editor (Esc)">
+              <span data-i18n="clean.done">Fertig</span>
+            </button>
+          </div>
+
+          <div id="cleanFrame" class="stage-frame">
+            <div id="cleanWrap" class="image-wrap clean-wrap">
+              <img id="cleanBaseImg" class="stage-img" alt="" draggable="false" />
+              <canvas id="cleanMaskCanvas" class="clean-mask-canvas"></canvas>
+              <div id="cleanBrushCursor" class="clean-brush-cursor hidden"></div>
+              <div id="cleanBusyOverlay" class="clean-busy hidden">
+                <div class="clean-busy-card">
+                  <span id="cleanBusyText" class="clean-busy-text"></span>
+                  <div class="progress-track"><div id="cleanBusyBar" class="progress-fill"></div></div>
+                  <span id="cleanBusySub" class="clean-busy-sub"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="dock-wrap">
+            <div class="floating-dock">
+              <div class="segmented">
+                <button id="cleanToolBrush" class="seg-btn seg-compact active" type="button" data-i18n="clean.brush" data-i18n-title="clean.brushTitle" title="Pinsel (B)">Pinsel</button>
+                <button id="cleanToolEraser" class="seg-btn seg-compact" type="button" data-i18n="clean.eraser" data-i18n-title="clean.eraserTitle" title="Radierer (E)">Radierer</button>
+              </div>
+
+              <span class="dock-label clean-size-label" data-i18n="clean.size">Größe</span>
+              <input id="cleanSizeSlider" class="minimal-slider clean-size-slider" type="range" min="4" max="160" step="1" value="36" data-i18n-title="clean.sizeTitle" title="Pinselgröße ([ und ])" />
+              <span id="cleanSizeText" class="dock-percent clean-size-text">36</span>
+
+              <button id="cleanUndoBtn" class="btn btn-ghost icon-btn-sm" type="button" data-i18n-title="clean.undo" title="Rückgängig (Strg+Z)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="9 14 4 9 9 4" />
+                  <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+                </svg>
+              </button>
+              <button id="cleanClearBtn" class="btn btn-ghost" type="button" data-i18n="clean.clear" data-i18n-title="clean.clearTitle" title="Alle Markierungen löschen">Alles löschen</button>
+
+              <div class="dock-divider"></div>
+
+              <div id="cleanCompareGroup" class="segmented" data-i18n-title="clean.compareTitle" title="Original und bereinigtes Bild vergleichen">
+                <button id="cleanViewOriginal" class="seg-btn seg-compact" type="button" data-i18n="clean.viewOriginal">Original</button>
+                <button id="cleanViewCleaned" class="seg-btn seg-compact active" type="button" data-i18n="clean.viewCleaned">Bereinigt</button>
+              </div>
+              <button id="cleanResetBtn" class="btn btn-ghost" type="button" data-i18n="clean.reset" data-i18n-title="clean.resetTitle" title="Alle Bereinigungen verwerfen">Zurücksetzen</button>
+
+              <div class="dock-divider"></div>
+
+              <button id="cleanApplyBtn" class="btn btn-primary" type="button" data-i18n-title="clean.applyTitle" title="Markierte Stellen mit KI füllen (Enter)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z" />
+                  <path d="M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" />
+                </svg>
+                <span data-i18n="clean.apply">Entfernen</span>
               </button>
             </div>
           </div>

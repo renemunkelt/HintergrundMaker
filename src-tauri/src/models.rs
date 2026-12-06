@@ -204,4 +204,30 @@ pub struct LiveSyncPayload {
     pub is_static_preview: bool,
     pub static_label: String,
     pub has_image: bool,
+    /// Key basiert auf dem bereinigten Bild ("Logos und Text entfernen")
+    pub has_cleaned: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InpaintStatus {
+    pub model_installed: bool,
+    pub model_size_bytes: u64,
+    pub has_cleaned: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InpaintOutcome {
+    pub version: u64,
+    pub regions: usize,
+}
+
+/// Fortschritt für die Oberfläche: `stage` = "download" | "load" | "run"
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InpaintProgress {
+    pub stage: String,
+    pub done: u64,
+    pub total: u64,
 }

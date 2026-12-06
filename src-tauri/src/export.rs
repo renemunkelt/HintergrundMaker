@@ -170,9 +170,12 @@ pub fn build_export_plan(
 
 /// Exportiert Main (verlustfreie 1:1 Kopie wenn Originalformat) und Key (pixelgenau abgedunkelt)
 /// und gibt zusätzlich das fertige Key-`DynamicImage` (für optionalen direkten ATEM-Upload) zurück.
+/// `key_source` ist das bereinigte Bild ("Logos und Text entfernen"); ohne Bereinigung wird
+/// der Key wie bisher aus dem Original erzeugt. Main bleibt immer das unveränderte Original.
 pub fn export_pair(
     source_path: Option<&Path>,
     source_image: &DynamicImage,
+    key_source: Option<&DynamicImage>,
     had_exif_orientation: bool,
     darkness_percent: u8,
     plan: &ExportPlan,
@@ -213,7 +216,7 @@ pub fn export_pair(
 
     // 2. Key-Bild pixelgenau abdunkeln & speichern
     let opacity = (darkness_percent.min(100) as f64) / 100.0;
-    let darkened_rgba = imaging::darken_image(source_image, opacity);
+    let darkened_rgba = imaging::darken_image(key_source.unwrap_or(source_image), opacity);
     let key_image = DynamicImage::ImageRgba8(darkened_rgba);
     imaging::save_image_atomic(&key_image, key_path, settings.jpeg_quality)?;
 

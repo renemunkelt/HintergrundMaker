@@ -3,6 +3,7 @@
 mod atem;
 mod export;
 mod imaging;
+mod inpaint;
 mod library;
 mod models;
 mod settings;
@@ -11,10 +12,12 @@ use atem::{AtemConnectionSummary, DiscoveredAtemDevice};
 use image::{DynamicImage, GenericImageView};
 use models::{
     AppLanguage, AppSettings, AppThemeMode, BackgroundItem, ExportOutcome, ExportPlan,
-    LiveSyncPayload, LoadedImageMeta, ThumbnailResponse,
+    InpaintOutcome, InpaintProgress, InpaintStatus, LiveSyncPayload, LoadedImageMeta,
+    ThumbnailResponse,
 };
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tauri::ipc::Response as IpcResponse;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, Theme, WebviewUrl, WebviewWindowBuilder};
 
@@ -23,7 +26,36 @@ struct ActiveImage {
     image: DynamicImage,
     preview_bytes: Vec<u8>,
     had_exif_orientation: bool,
+    /// Ändert sich bei jeder Änderung der Anzeige (auch nach dem Bereinigen)
     version: u64,
+    /// Bleibt für dieses geladene Bild gleich
+    load_id: u64,
+    /// Bereinigte Fassung ("Logos und Text entfernen"), Grundlage für den Key
+    cleaned: Option<CleanedImage>,
+}
+
+struct CleanedImage {
+    image: DynamicImage,
+    preview_png: Vec<u8>,
+}
+
+/// Setzt das Belegt-Flag der KI-Funktion auch bei Fehlern zuverlässig zurück.
+struct BusyGuard<'a>(&'a AtomicBool);
+
+impl<'a> BusyGuard<'a> {
+    fn acquire(flag: &'a AtomicBool) -> Result<Self, String> {
+        if flag.swap(true, Ordering::SeqCst) {
+            Err("inpaint.err.busy".to_string())
+        } else {
+            Ok(Self(flag))
+        }
+    }
+}
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 struct StaticPopupPreview {
@@ -41,6 +73,9 @@ struct AppState {
     show_lyrics: Mutex<bool>,
     image_version_counter: Mutex<u64>,
     popup_monitor_index: Mutex<usize>,
+    models_dir: PathBuf,
+    inpaint_engine: Mutex<Option<Arc<inpaint::model::LamaEngine>>>,
+    inpaint_busy: AtomicBool,
 }
 
 impl AppState {
@@ -59,6 +94,9 @@ impl AppState {
             show_lyrics: Mutex::new(default_lyrics),
             image_version_counter: Mutex::new(1),
             popup_monitor_index: Mutex::new(0),
+            models_dir: inpaint::model::default_models_dir(),
+            inpaint_engine: Mutex::new(None),
+            inpaint_busy: AtomicBool::new(false),
         }
     }
 
@@ -82,6 +120,7 @@ impl AppState {
                 is_static_preview: true,
                 static_label: st.label.clone(),
                 has_image: true,
+                has_cleaned: false,
             };
         }
 
@@ -94,6 +133,7 @@ impl AppState {
                 is_static_preview: false,
                 static_label: String::new(),
                 has_image: true,
+                has_cleaned: img.cleaned.is_some(),
             }
         } else {
             LiveSyncPayload {
@@ -104,6 +144,7 @@ impl AppState {
                 is_static_preview: false,
                 static_label: String::new(),
                 has_image: false,
+                has_cleaned: false,
             }
         }
     }
@@ -243,6 +284,8 @@ async fn load_image_file(
             preview_bytes: decoded.preview_bytes,
             had_exif_orientation: decoded.had_exif_orientation,
             version,
+            load_id: version,
+            cleaned: None,
         });
         if reset_darkness {
             let def = state.settings.lock().unwrap().default_darkness_percent;
@@ -299,6 +342,8 @@ async fn load_image_bytes(
             preview_bytes: decoded.preview_bytes,
             had_exif_orientation: decoded.had_exif_orientation,
             version,
+            load_id: version,
+            cleaned: None,
         });
         let def = state.settings.lock().unwrap().default_darkness_percent;
         *state.darkness_percent.lock().unwrap() = def;
@@ -367,14 +412,24 @@ fn get_current_image_bytes(state: State<'_, AppState>) -> Result<IpcResponse, St
     Ok(IpcResponse::new(active.preview_bytes.clone()))
 }
 
+/// Grundlage der Key-Vorschau: bereinigtes Bild, falls vorhanden, sonst das Original.
+#[tauri::command]
+fn get_key_image_bytes(state: State<'_, AppState>) -> Result<IpcResponse, String> {
+    let guard = state.active_image.lock().unwrap();
+    let active = guard.as_ref().ok_or_else(|| "Kein Bild geladen.".to_string())?;
+    let bytes = match &active.cleaned {
+        Some(c) => c.preview_png.clone(),
+        None => active.preview_bytes.clone(),
+    };
+    Ok(IpcResponse::new(bytes))
+}
+
 #[tauri::command]
 fn get_popup_image_bytes(state: State<'_, AppState>) -> Result<IpcResponse, String> {
     if let Some(st) = state.static_popup.lock().unwrap().as_ref() {
         return Ok(IpcResponse::new(st.bytes.clone()));
     }
-    let guard = state.active_image.lock().unwrap();
-    let active = guard.as_ref().ok_or_else(|| "Kein Bild geladen.".to_string())?;
-    Ok(IpcResponse::new(active.preview_bytes.clone()))
+    get_key_image_bytes(state)
 }
 
 #[tauri::command]
@@ -429,7 +484,7 @@ async fn execute_export(
 ) -> Result<ExportOutcome, String> {
     let cfg = state.settings.lock().unwrap().clone();
 
-    let (source_path, source_img, had_exif) = {
+    let (source_path, source_img, cleaned_img, had_exif) = {
         let guard = state.active_image.lock().unwrap();
         let Some(active) = guard.as_ref() else {
             return Ok(ExportOutcome {
@@ -445,7 +500,12 @@ async fn execute_export(
                 error_message: Some("Kein Bild zum Exportieren geladen.".to_string()),
             });
         };
-        (active.file_path.clone(), active.image.clone(), active.had_exif_orientation)
+        (
+            active.file_path.clone(),
+            active.image.clone(),
+            active.cleaned.as_ref().map(|c| c.image.clone()),
+            active.had_exif_orientation,
+        )
     };
 
     let source_ext = source_path
@@ -464,6 +524,7 @@ async fn execute_export(
         export::export_pair(
             source_path.as_deref(),
             &source_img,
+            cleaned_img.as_ref(),
             had_exif,
             darkness_percent,
             &plan_for_io,
@@ -759,6 +820,163 @@ fn move_popup_next_monitor(app: AppHandle, state: State<'_, AppState>) {
     }
 }
 
+// ==================== LOGOS UND TEXT ENTFERNEN (KI-INPAINTING) ====================
+
+fn emit_inpaint_progress(app: &AppHandle, stage: &str, done: u64, total: u64) {
+    let _ = app.emit(
+        "inpaint-progress",
+        InpaintProgress { stage: stage.to_string(), done, total },
+    );
+}
+
+#[tauri::command]
+fn inpaint_status(state: State<'_, AppState>) -> InpaintStatus {
+    let has_cleaned = state
+        .active_image
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|a| a.cleaned.is_some());
+    InpaintStatus {
+        model_installed: inpaint::model::is_installed(&state.models_dir),
+        model_size_bytes: inpaint::model::LAMA.size,
+        has_cleaned,
+    }
+}
+
+/// Lädt das KI-Modell einmalig herunter (nur die ONNX-Datei, mit SHA-256-Prüfung).
+#[tauri::command]
+async fn inpaint_download_model(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let _busy = BusyGuard::acquire(&state.inpaint_busy)?;
+    let dir = state.models_dir.clone();
+    let app_prog = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut last = 0u64;
+        inpaint::model::download_model(&dir, |done, total| {
+            if done == 0 || done == total || done - last >= 512 * 1024 {
+                last = done;
+                emit_inpaint_progress(&app_prog, "download", done, total);
+            }
+        })
+    })
+    .await
+    .map_err(|e| format!("inpaint.err.download|{e}"))??;
+    Ok(())
+}
+
+async fn ensure_inpaint_engine(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<Arc<inpaint::model::LamaEngine>, String> {
+    if let Some(engine) = state.inpaint_engine.lock().unwrap().clone() {
+        return Ok(engine);
+    }
+    if !inpaint::model::is_installed(&state.models_dir) {
+        return Err("inpaint.err.modelMissing".to_string());
+    }
+    emit_inpaint_progress(app, "load", 0, 1);
+    let path = inpaint::model::model_path(&state.models_dir);
+    let engine = tokio::task::spawn_blocking(move || inpaint::model::LamaEngine::load(&path))
+        .await
+        .map_err(|e| format!("inpaint.err.modelLoad|{e}"))??;
+    let engine = Arc::new(engine);
+    *state.inpaint_engine.lock().unwrap() = Some(engine.clone());
+    Ok(engine)
+}
+
+/// Entfernt die markierten Stellen (Maske als PNG in Bildgröße) aus der Key-Grundlage.
+/// Mehrfach aufrufbar: jede Runde arbeitet auf dem zuletzt bereinigten Bild weiter.
+#[tauri::command]
+async fn inpaint_apply(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mask_png: Vec<u8>,
+) -> Result<InpaintOutcome, String> {
+    let _busy = BusyGuard::acquire(&state.inpaint_busy)?;
+
+    let (load_id, base) = {
+        let guard = state.active_image.lock().unwrap();
+        let active = guard.as_ref().ok_or_else(|| "inpaint.err.noImage".to_string())?;
+        let base = match &active.cleaned {
+            Some(c) => c.image.to_rgba8(),
+            None => active.image.to_rgba8(),
+        };
+        (active.load_id, base)
+    };
+
+    let (w, h) = base.dimensions();
+    let mask = tokio::task::spawn_blocking(move || inpaint::regions::mask_from_png(&mask_png, w, h))
+        .await
+        .map_err(|e| format!("inpaint.err.mask|{e}"))??;
+
+    let engine = ensure_inpaint_engine(&app, &state).await?;
+
+    let app_prog = app.clone();
+    let (cleaned, preview_png, regions) = tokio::task::spawn_blocking(move || {
+        let mut region_count = 0usize;
+        let out = inpaint::regions::inpaint_regions(
+            &base,
+            &mask,
+            |rgb, m| engine.inpaint_tile(rgb, m),
+            |i, n| {
+                region_count = n;
+                emit_inpaint_progress(&app_prog, "run", i as u64, n as u64);
+            },
+        )?;
+        let preview = imaging::encode_preview_png(&out)?;
+        Ok::<_, String>((out, preview, region_count))
+    })
+    .await
+    .map_err(|e| format!("inpaint.err.model|{e}"))??;
+
+    let version = state.next_version();
+    {
+        let mut guard = state.active_image.lock().unwrap();
+        let active = guard
+            .as_mut()
+            .filter(|a| a.load_id == load_id)
+            .ok_or_else(|| "inpaint.err.imageChanged".to_string())?;
+        active.cleaned = Some(CleanedImage {
+            image: DynamicImage::ImageRgba8(cleaned),
+            preview_png,
+        });
+        active.version = version;
+    }
+    let _ = app.emit("live-sync", state.current_live_payload());
+    Ok(InpaintOutcome { version, regions })
+}
+
+/// Verwirft die Bereinigung: Key basiert wieder auf dem Original.
+#[tauri::command]
+fn inpaint_reset(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if state.inpaint_busy.load(Ordering::SeqCst) {
+        return Err("inpaint.err.busy".to_string());
+    }
+    let changed = {
+        let mut guard = state.active_image.lock().unwrap();
+        match guard.as_mut() {
+            Some(active) if active.cleaned.is_some() => {
+                active.cleaned = None;
+                active.version = state.next_version();
+                true
+            }
+            _ => false,
+        }
+    };
+    if changed {
+        let _ = app.emit("live-sync", state.current_live_payload());
+    }
+    Ok(())
+}
+
+/// Gibt den Arbeitsspeicher des Modells frei (beim Verlassen des Bereinigen-Modus).
+#[tauri::command]
+fn inpaint_release(state: State<'_, AppState>) {
+    if !state.inpaint_busy.load(Ordering::SeqCst) {
+        *state.inpaint_engine.lock().unwrap() = None;
+    }
+}
+
 // ==================== ATEM COMMANDS ====================
 
 #[tauri::command]
@@ -804,6 +1022,7 @@ fn main() {
             load_image_bytes,
             load_clipboard_image,
             get_current_image_bytes,
+            get_key_image_bytes,
             get_popup_image_bytes,
             update_live_state,
             get_live_state,
@@ -820,7 +1039,12 @@ fn main() {
             get_monitor_count,
             move_popup_next_monitor,
             discover_atem_devices,
-            test_atem_connection
+            test_atem_connection,
+            inpaint_status,
+            inpaint_download_model,
+            inpaint_apply,
+            inpaint_reset,
+            inpaint_release
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten von HintergrundMaker");
@@ -901,7 +1125,7 @@ mod tests {
         cfg_sub.folder_structure = FolderStructureMode::SubfolderPerBackground;
         cfg_sub.export_format = ExportImageFormat::KeepOriginal;
         let plan_sub = export::build_export_plan("Sonntag_Blau", Some("png"), &cfg_sub);
-        export::export_pair(Some(&src_path), &src, false, 50, &plan_sub, &cfg_sub).unwrap();
+        export::export_pair(Some(&src_path), &src, None, false, 50, &plan_sub, &cfg_sub).unwrap();
         assert_eq!(std::fs::read(&plan_sub.main_file_path).unwrap(), orig_bytes);
 
         let key_loaded = imaging::load_full_resolution(Path::new(&plan_sub.key_file_path)).unwrap();
@@ -918,14 +1142,14 @@ mod tests {
         cfg_flat.folder_structure = FolderStructureMode::FlatInOutputFolder;
         let plan_flat = export::build_export_plan("", Some("png"), &cfg_flat);
         assert_eq!(plan_flat.base_name, "001");
-        export::export_pair(Some(&src_path), &src, false, 60, &plan_flat, &cfg_flat).unwrap();
+        export::export_pair(Some(&src_path), &src, None, false, 60, &plan_flat, &cfg_flat).unwrap();
 
         // 3. Separate Main/Key folders
         let mut cfg_split = cfg_sub.clone();
         cfg_split.folder_structure = FolderStructureMode::SeparateMainAndKeyFolders;
         cfg_split.export_format = ExportImageFormat::Jpeg;
         let plan_split = export::build_export_plan("Worship", Some("png"), &cfg_split);
-        export::export_pair(Some(&src_path), &src, false, 40, &plan_split, &cfg_split).unwrap();
+        export::export_pair(Some(&src_path), &src, None, false, 40, &plan_split, &cfg_split).unwrap();
 
         let items = library::scan_library(&out_dir);
         assert_eq!(items.len(), 3);
@@ -942,6 +1166,30 @@ mod tests {
         assert!(deleted);
         assert!(!out_dir.join("Sonntag_Blau").exists());
         assert_eq!(library::scan_library(&out_dir).len(), 2);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_export_with_cleaned_key_keeps_main_original() {
+        let tmp = std::env::temp_dir().join(format!("hgm_rust_clean_{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let src_path = tmp.join("logo.png");
+        let src = solid_img(32, 18, [240, 240, 240, 255]);
+        imaging::save_image_atomic(&src, &src_path, 95).unwrap();
+        let orig_bytes = std::fs::read(&src_path).unwrap();
+        let cleaned = solid_img(32, 18, [100, 120, 140, 255]);
+
+        let mut cfg = AppSettings::default();
+        cfg.output_directory = tmp.join("Out").to_string_lossy().to_string();
+        let plan = export::build_export_plan("Bereinigt", Some("png"), &cfg);
+        let key = export::export_pair(Some(&src_path), &src, Some(&cleaned), false, 50, &plan, &cfg).unwrap();
+
+        // Main: unverändertes Original (1:1-Kopie), Key: abgedunkeltes bereinigtes Bild
+        assert_eq!(std::fs::read(&plan.main_file_path).unwrap(), orig_bytes);
+        assert_eq!(key.to_rgba8().get_pixel(0, 0).0, [50, 60, 70, 255]);
+        let key_loaded = imaging::load_full_resolution(Path::new(&plan.key_file_path)).unwrap();
+        assert_eq!(key_loaded.image.to_rgba8().get_pixel(5, 5).0, [50, 60, 70, 255]);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

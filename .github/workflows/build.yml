@@ -10,6 +10,11 @@ on:
 permissions:
   contents: write
 
+env:
+  # KI-Modell für "Logos und Text entfernen" (LaMa, int4/int8, Apache 2.0). Muss zu
+  # src-tauri/src/inpaint/model.rs passen; dient als Cache-Schlüssel und zur Prüfsummenkontrolle.
+  LAMA_SHA256: 4e3b78a253eb4abf21896811c928ffa91214b916e5d6ced24cecdd7999b4aaa1
+
 jobs:
   # Liest die Version aus src-tauri/Cargo.toml (einzige Quelle, tauri.conf.json übernimmt sie)
   # und entscheidet, ob ein Release erstellt wird:
@@ -62,8 +67,48 @@ jobs:
           workspaces: src-tauri
       - name: Tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+      # KI-Modelltest: lädt das Modell (zwischengespeichert), prüft die SHA-256 und bereinigt
+      # ein synthetisches Testbild (Farbverlauf mit weißer Schrift)
+      - name: KI-Modell aus dem Cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/hgm-model
+          key: lama-int4-int8-r4-${{ env.LAMA_SHA256 }}
+      - name: Prüfsumme des zwischengespeicherten Modells
+        shell: bash
+        run: |
+          dir=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
+          f="$dir/hgm-model/lama_int4_int8_r4.onnx"
+          if [[ -f "$f" ]]; then
+            sum=$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d' ' -f1)
+            if [[ "$sum" == "$LAMA_SHA256" ]]; then
+              echo "Modell aus dem Cache, Prüfsumme stimmt: $sum"
+            else
+              echo "::warning::Prüfsumme falsch ($sum), Modell wird neu geladen"
+              rm -f "$f"
+            fi
+          else
+            echo "Kein Modell im Cache, der Test lädt es herunter."
+          fi
+      - name: KI-Modelltest
+        shell: bash
+        env:
+          HGM_MODEL_DIR: ${{ runner.temp }}/hgm-model
+          HGM_TEST_OUTPUT: ${{ runner.temp }}/hgm-test-output
+        run: cargo test --profile modeltest --manifest-path src-tauri/Cargo.toml -- --ignored --nocapture inpaint
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: inpaint-test-${{ runner.os }}
+          path: ${{ runner.temp }}/hgm-test-output
+          if-no-files-found: ignore
       - name: Standalone-EXE bauen
         run: cargo build --release --manifest-path src-tauri/Cargo.toml
+      - name: EXE-Größe
+        shell: bash
+        run: |
+          size=$(stat -c %s src-tauri/target/release/HintergrundMaker.exe)
+          echo "HintergrundMaker.exe: $size Bytes ($((size / 1024)) KiB)" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: HintergrundMaker-windows
@@ -85,9 +130,71 @@ jobs:
           node-version: 22
       - name: Tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+      # KI-Modelltest: lädt das Modell (zwischengespeichert), prüft die SHA-256 und bereinigt
+      # ein synthetisches Testbild (Farbverlauf mit weißer Schrift)
+      - name: KI-Modell aus dem Cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/hgm-model
+          key: lama-int4-int8-r4-${{ env.LAMA_SHA256 }}
+      - name: Prüfsumme des zwischengespeicherten Modells
+        shell: bash
+        run: |
+          dir=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
+          f="$dir/hgm-model/lama_int4_int8_r4.onnx"
+          if [[ -f "$f" ]]; then
+            sum=$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d' ' -f1)
+            if [[ "$sum" == "$LAMA_SHA256" ]]; then
+              echo "Modell aus dem Cache, Prüfsumme stimmt: $sum"
+            else
+              echo "::warning::Prüfsumme falsch ($sum), Modell wird neu geladen"
+              rm -f "$f"
+            fi
+          else
+            echo "Kein Modell im Cache, der Test lädt es herunter."
+          fi
+      - name: KI-Modelltest
+        shell: bash
+        env:
+          HGM_MODEL_DIR: ${{ runner.temp }}/hgm-model
+          HGM_TEST_OUTPUT: ${{ runner.temp }}/hgm-test-output
+        run: cargo test --profile modeltest --manifest-path src-tauri/Cargo.toml -- --ignored --nocapture inpaint
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: inpaint-test-${{ runner.os }}
+          path: ${{ runner.temp }}/hgm-test-output
+          if-no-files-found: ignore
       - name: Universal-App bauen (Apple Silicon + Intel)
         working-directory: src-tauri
         run: npx -y @tauri-apps/cli@2 build --target universal-apple-darwin --bundles app,dmg
+      # Smoke-Test: fertige App starten, Screenshot machen, prüfen, dass sie noch läuft
+      - name: Smoke-Test (App starten, Screenshot)
+        run: |
+          mkdir -p smoke
+          app=src-tauri/target/universal-apple-darwin/release/bundle/macos/HintergrundMaker.app
+          "$app/Contents/MacOS/HintergrundMaker" > smoke/app.log 2>&1 &
+          pid=$!
+          sleep 15
+          if screencapture -x smoke/screenshot.png; then
+            echo "Screenshot erstellt: $(stat -f %z smoke/screenshot.png) Bytes"
+          else
+            echo "::warning::screencapture ist auf diesem Runner nicht erlaubt (keine Bildschirmaufnahme möglich)"
+          fi
+          if kill -0 "$pid" 2>/dev/null; then
+            echo "App läuft nach 15 Sekunden noch (PID $pid)."
+            kill "$pid"
+          else
+            echo "::error::App wurde unerwartet beendet"
+            cat smoke/app.log
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: macos-smoke-screenshot
+          path: smoke/
+          if-no-files-found: ignore
       - name: App zippen
         run: |
           cd src-tauri/target/universal-apple-darwin/release/bundle

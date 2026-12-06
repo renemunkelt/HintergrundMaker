@@ -87,6 +87,16 @@ fn encode_fast_png(img: &DynamicImage) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Schnelle PNG-Kodierung für die Vorschau des bereinigten Bildes (verlustfrei).
+pub fn encode_preview_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
+    use image::codecs::png::{CompressionType, FilterType as PngFilter};
+    let mut out = Vec::new();
+    let enc = PngEncoder::new_with_quality(&mut out, CompressionType::Fast, PngFilter::Adaptive);
+    enc.write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8)
+        .map_err(|e| format!("PNG-Vorschau-Fehler: {e}"))?;
+    Ok(out)
+}
+
 /// Legt eine schwarze Ebene mit Deckkraft `darkness_opacity` (0.0 = Original, 1.0 = Schwarz)
 /// pixelgenau über das Quellbild in voller Originalauflösung.
 pub fn darken_image(source: &DynamicImage, darkness_opacity: f64) -> RgbaImage {
