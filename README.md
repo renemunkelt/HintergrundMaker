@@ -4,12 +4,14 @@ Minimalistisches Desktop-Tool für Windows und macOS (**Rust + Tauri v2**) für 
 
 ## Download
 
-Fertige Builds gibt es unter **[Releases](https://github.com/SimonSimCity/HintergrundMaker/releases)**:
+Fertige Builds gibt es unter **[Releases](https://github.com/renemunkelt/HintergrundMaker/releases)**:
 
 - **Windows:** `HintergrundMaker.exe`
 - **macOS (Apple Silicon & Intel):** `HintergrundMaker-macOS.dmg` bzw. `.zip`
 
-Builds entstehen automatisch per GitHub Actions (`.github/workflows/build.yml`) bei jedem Push auf `main`. Sobald die Version in `src-tauri/Cargo.toml` erhöht wird, erstellt der Workflow automatisch den Tag `v<Version>` und ein Release mit beiden Dateien.
+Builds entstehen automatisch per GitHub Actions (`.github/workflows/build.yml`) bei jedem Push auf `main`. Sobald die Version in `src-tauri/Cargo.toml` erhöht wird, erstellt der Workflow automatisch den Tag `v<Version>` und ein Release mit beiden Dateien. Die Lizenztexte der verwendeten Bibliotheken stehen in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
+
+HintergrundMaker wurde ursprünglich von Simon Schick entwickelt ([SimonSimCity/HintergrundMaker](https://github.com/SimonSimCity/HintergrundMaker)); dieser Fork ergänzt „Logos und Text entfernen“ und „Logos, Bilder und Text platzieren“.
 
 ## Erster Start: Sicherheitswarnung
 
@@ -115,6 +117,10 @@ cargo test --profile modeltest --manifest-path src-tauri\Cargo.toml -- --ignored
 
 # Optimierte Standalone-EXE bauen
 cargo build --release --manifest-path src-tauri\Cargo.toml
+
+# Lizenztexte der Bibliotheken neu erzeugen (nach Änderungen an den Abhängigkeiten)
+cargo install cargo-about --locked --features cli
+cargo about generate --manifest-path src-tauri\Cargo.toml -c src-tauri\about.toml src-tauri\about.hbs -o THIRD_PARTY_LICENSES.md
 ```
 
 Die fertige Datei liegt unter `src-tauri\target\release\HintergrundMaker.exe`.

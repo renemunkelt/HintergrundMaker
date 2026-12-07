@@ -1,0 +1,28 @@
+# Lizenzen der verwendeten Bibliotheken
+
+HintergrundMaker enthält die folgenden Open-Source-Bibliotheken (Rust-Crates). Hier stehen ihre Lizenztexte, wie es die jeweiligen Lizenzen bei der Weitergabe verlangen.
+
+Das KI-Modell für „Logos und Text entfernen“ ist nicht in der App enthalten; Herkunft und Lizenz stehen in der README.
+
+## Übersicht
+
+{{#each overview}}
+- {{{name}}}: {{count}} Bibliotheken
+{{/each}}
+
+{{#each licenses}}
+---
+
+## {{{name}}}
+
+Verwendet von:
+
+{{#each used_by}}
+- [{{crate.name}} {{crate.version}}]({{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}})
+{{/each}}
+
+```text
+{{{text}}}
+```
+
+{{/each}}
