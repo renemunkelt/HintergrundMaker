@@ -96,8 +96,9 @@ jobs:
           HGM_MODEL_DIR: ${{ runner.temp }}/hgm-model
           HGM_TEST_OUTPUT: ${{ runner.temp }}/hgm-test-output
         run: cargo test --profile modeltest --manifest-path src-tauri/Cargo.toml -- --ignored --nocapture inpaint
+      # Testergebnisse nur bei normalen Builds hochladen: der Release-Job hängt alle Artefakte an
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && needs.version.outputs.release != 'true'
         with:
           name: inpaint-test-${{ runner.os }}
           path: ${{ runner.temp }}/hgm-test-output
@@ -159,8 +160,9 @@ jobs:
           HGM_MODEL_DIR: ${{ runner.temp }}/hgm-model
           HGM_TEST_OUTPUT: ${{ runner.temp }}/hgm-test-output
         run: cargo test --profile modeltest --manifest-path src-tauri/Cargo.toml -- --ignored --nocapture inpaint
+      # Testergebnisse nur bei normalen Builds hochladen: der Release-Job hängt alle Artefakte an
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && needs.version.outputs.release != 'true'
         with:
           name: inpaint-test-${{ runner.os }}
           path: ${{ runner.temp }}/hgm-test-output
@@ -190,7 +192,7 @@ jobs:
             exit 1
           fi
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && needs.version.outputs.release != 'true'
         with:
           name: macos-smoke-screenshot
           path: smoke/
