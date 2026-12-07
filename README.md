@@ -82,7 +82,7 @@ Das Modell ist nicht in der App enthalten. Beim ersten Klick auf **Entfernen** f
 
 - **LaMa** (Resolution-robust Large Mask Inpainting with Fourier Convolutions), R. Suvorov et al., WACV 2022, [advimman/lama](https://github.com/advimman/lama): **Apache License 2.0**.
 - ONNX-Export [Carve/LaMa-ONNX](https://huggingface.co/Carve/LaMa-ONNX) und die verwendete int4/int8-Variante [othytenk/lama-int4-int8](https://huggingface.co/othytenk/lama-int4-int8): **Apache License 2.0**.
-- Das Modell wurde auf dem Datensatz **Places2** trainiert: B. Zhou, A. Lapedriza, A. Khosla, A. Oliva, A. Torralba, „Places: A 10 Million Image Database for Scene Recognition“, IEEE TPAMI 2017, [places2.csail.mit.edu](http://places2.csail.mit.edu/), lizenziert unter **CC BY 4.0**.
+- Das Modell wurde auf dem Datensatz **Places2** trainiert: B. Zhou, A. Lapedriza, A. Khosla, A. Oliva, A. Torralba, „Places: A 10 Million Image Database for Scene Recognition“, IEEE TPAMI 2017, [places2.csail.mit.edu](http://places2.csail.mit.edu/). Die Bilder dieses Datensatzes dürfen laut MIT nur für nicht-kommerzielle Forschung und Lehre verwendet werden. Ob diese Bedingung auch für daraus trainierte Modelle gilt, ist nicht abschließend geklärt (siehe [advimman/lama#366](https://github.com/advimman/lama/issues/366)). Die App enthält weder Bilder des Datensatzes noch das Modell selbst: Das Modell wird erst auf Wunsch direkt von huggingface.co geladen. Wer die App kommerziell vertreiben möchte, sollte diesen Punkt vorher rechtlich klären.
 
 ## Logos, Bilder und Text platzieren
 

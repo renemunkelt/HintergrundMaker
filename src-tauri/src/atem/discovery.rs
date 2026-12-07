@@ -355,3 +355,28 @@ fn read_dns_name(packet: &[u8], offset: &mut usize) -> Option<String> {
 
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Beliebige, auch kaputte Pakete aus dem Netzwerk dürfen den Parser nie zum Absturz bringen
+    /// (Release-Builds beenden sich bei einem Panic sofort).
+    #[test]
+    fn test_mdns_parser_survives_random_packets() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(0x4847_4d);
+        let found = Mutex::new(HashMap::new());
+        for i in 0..20_000 {
+            let len = rng.gen_range(0..600);
+            let mut packet: Vec<u8> = (0..len).map(|_| rng.gen()).collect();
+            if packet.len() >= 12 {
+                packet[2] |= 0x80; // als Antwort markieren, damit der Parser tief einsteigt
+                for b in &mut packet[4..12] {
+                    *b = if i % 2 == 0 { rng.gen_range(0..4) } else { rng.gen() };
+                }
+            }
+            parse_and_collect_mdns_response(&packet, Ipv4Addr::new(192, 168, 1, 10), &found);
+        }
+    }
+}

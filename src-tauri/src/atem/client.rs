@@ -913,3 +913,43 @@ pub fn build_mpss_still_command(media_player_index: u8, still_slot_index: u8) ->
         p[4] = 0x00;
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Kaputte oder bösartige ATEM-Antworten dürfen den Befehls-Parser nie zum Absturz bringen.
+    #[test]
+    fn test_command_parser_survives_random_payloads() {
+        use rand::{Rng, SeedableRng};
+        let state = Arc::new(Mutex::new(SharedState {
+            session_id: 0,
+            product_name: String::new(),
+            video_mode_id: 0,
+            still_slot_count: 0,
+            still_slots: HashMap::new(),
+            active_transfer_id: 0,
+            handshake_tx: None,
+            init_complete_tx: None,
+            lock_obtained_tx: None,
+            ftcd_tx: None,
+            transfer_done_tx: None,
+            pending_acks: HashMap::new(),
+            diag_log: Vec::new(),
+        }));
+        let names: [&[u8; 4]; 9] = [b"_pin", b"_MPL", b"VidM", b"MPfe", b"InCm", b"LKOB", b"FTCD", b"FTDC", b"FTDE"];
+        let mut rng = rand::rngs::StdRng::seed_from_u64(0x4154_454d);
+        for _ in 0..20_000 {
+            let mut payload = Vec::new();
+            for _ in 0..rng.gen_range(1..4) {
+                let data_len = rng.gen_range(0..40usize);
+                let declared = if rng.gen_bool(0.8) { 8 + data_len } else { rng.gen_range(0..80) };
+                payload.extend_from_slice(&(declared as u16).to_be_bytes());
+                payload.extend_from_slice(&[0, 0]);
+                payload.extend_from_slice(names[rng.gen_range(0..names.len())]);
+                payload.extend((0..data_len).map(|_| rng.gen::<u8>()));
+            }
+            parse_commands(&state, &payload);
+        }
+    }
+}

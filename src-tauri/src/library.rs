@@ -113,6 +113,15 @@ pub fn scan_existing_base_names(output_dir: &Path) -> HashSet<String> {
     names
 }
 
+/// Liegt `path` innerhalb von `root`? Beide Pfade werden aufgelöst (Symlinks, `..`), damit
+/// sich der Ausgabeordner nicht über Umwege verlassen lässt.
+fn is_inside(root: &Path, path: &Path) -> bool {
+    match (fs::canonicalize(root), fs::canonicalize(path)) {
+        (Ok(root), Ok(path)) => path != root && path.starts_with(&root),
+        _ => false,
+    }
+}
+
 pub fn delete_background_item(
     main_file: Option<&str>,
     key_file: Option<&str>,
@@ -120,6 +129,14 @@ pub fn delete_background_item(
     output_dir: &Path,
 ) -> Result<bool, String> {
     let mut deleted_any = false;
+
+    // Gelöscht werden nur Dateien innerhalb des Ausgabeordners, nie etwas anderes auf dem Rechner
+    for p in [main_file, key_file].into_iter().flatten() {
+        let path = Path::new(p);
+        if path.exists() && (!path.is_file() || !is_inside(output_dir, path)) {
+            return Err("Nur Dateien im Ausgabeordner können gelöscht werden.".to_string());
+        }
+    }
 
     if let Some(p) = main_file {
         let path = Path::new(p);
@@ -139,7 +156,7 @@ pub fn delete_background_item(
 
     // Eigenen leeren Unterordner sauber mitentfernen (nie Root / Main / Key)
     let folder = Path::new(folder_path);
-    if folder.exists() && folder.is_dir() {
+    if folder.exists() && folder.is_dir() && is_inside(output_dir, folder) {
         let norm_root = fs::canonicalize(output_dir).unwrap_or_else(|_| output_dir.to_path_buf());
         let norm_folder = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
         let folder_name = norm_folder.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -209,8 +226,12 @@ pub fn open_in_explorer(path_str: &str, select_item: bool) -> Result<(), String>
             path.parent().unwrap_or(path).to_path_buf()
         };
         let _ = fs::create_dir_all(&target_dir);
-        Command::new("open")
-            .arg(&target_dir)
+        // Ordner mit Endung (z. B. .app-Bundles) würde `open` starten statt anzeigen: nur markieren
+        let mut cmd = Command::new("open");
+        if target_dir.extension().is_some() {
+            cmd.arg("-R");
+        }
+        cmd.arg(&target_dir)
             .spawn()
             .map_err(|e| format!("Finder konnte nicht geöffnet werden: {e}"))?;
     }

@@ -1386,6 +1386,15 @@ mod tests {
         assert!(!out_dir.join("Sonntag_Blau").exists());
         assert_eq!(library::scan_library(&out_dir).len(), 2);
 
+        // Dateien außerhalb des Ausgabeordners werden nie gelöscht (auch nicht über `..`)
+        let outside = tmp.join("fremd.png");
+        std::fs::write(&outside, b"x").unwrap();
+        let sneaky = out_dir.join("..").join("fremd.png");
+        for p in [outside.to_string_lossy().to_string(), sneaky.to_string_lossy().to_string()] {
+            assert!(library::delete_background_item(Some(&p), None, "", &out_dir).is_err());
+        }
+        assert!(outside.exists());
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
