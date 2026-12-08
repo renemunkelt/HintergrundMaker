@@ -1,6 +1,6 @@
 [package]
 name = "hintergrund-maker"
-version = "2.1.0"
+version = "2.2.0"
 description = "Minimalistisches Tool zum Abdunkeln, Verwalten und Hochladen von Event-Hintergrundbildern (Main & Key) inkl. Blackmagic ATEM Integration."
 edition = "2021"
 build = "build.rs"
